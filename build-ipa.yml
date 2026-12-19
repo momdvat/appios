@@ -1,0 +1,40 @@
+name: Build iPhone app (IPA)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cài XcodeGen
+        run: brew install xcodegen
+
+      - name: Tạo project Xcode
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Biên dịch (không ký)
+        working-directory: ios
+        run: |
+          xcodebuild -project USBScreen.xcodeproj -target USBScreen \
+            -configuration Release -sdk iphoneos \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Đóng gói IPA
+        working-directory: ios
+        run: |
+          rm -rf Payload && mkdir Payload
+          cp -R build/Release-iphoneos/USBScreen.app Payload/
+          zip -qry USBScreen.ipa Payload
+          ls -la USBScreen.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: USBScreen-ipa
+          path: ios/USBScreen.ipa
