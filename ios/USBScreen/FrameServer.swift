@@ -5,11 +5,13 @@ import Darwin
 /// PC kết nối tới qua kênh usbmux của Apple (dây cáp), không đi qua mạng.
 ///
 /// Gói tin (hai chiều): [4 byte độ dài, big-endian][1 byte loại][dữ liệu]
-///   PC -> iPhone: 1 = khung hình JPEG, 2 = thông tin "RỘNGxCAO;control"
-///   iPhone -> PC: 10 = đã hiển thị xong 1 khung, 11 = lệnh chuột/phím "t=click&x=..&y=.."
+///   PC -> iPhone: 1 = ảnh JPEG, 2 = thông tin (query string), 3 = 1 khung video H.264 (Annex B)
+///   iPhone -> PC: 10 = đã hiện xong 1 ảnh JPEG, 11 = lệnh chuột/phím "t=click&x=..&y=..",
+///                 12 = cài đặt "fps=60&br=0&scale=1&screen=-1&codec=auto&maxfps=120", 13 = xin khung gốc
 final class FrameServer {
     let port: UInt16
     var onFrame: ((Data) -> Void)?
+    var onVideo: ((Data) -> Void)?
     var onInfo: ((String) -> Void)?
     var onStatus: ((String, Bool) -> Void)?
 
@@ -128,6 +130,7 @@ final class FrameServer {
             guard let payload = readFully(fd, len) else { break }
             switch type {
             case 1: onFrame?(payload)
+            case 3: onVideo?(payload)
             case 2: onInfo?(String(data: payload, encoding: .utf8) ?? "")
             default: break
             }
@@ -167,4 +170,8 @@ final class FrameServer {
     func sendAck() { send(type: 10) }
 
     func sendCommand(_ s: String) { send(type: 11, payload: Data(s.utf8)) }
+
+    func sendSettings(_ s: String) { send(type: 12, payload: Data(s.utf8)) }
+
+    func requestKeyframe() { send(type: 13) }
 }

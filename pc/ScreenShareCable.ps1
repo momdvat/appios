@@ -2,13 +2,16 @@
 #  Truyền màn hình PC sang app iPhone "Màn hình PC" qua CÁP USB
 #  Không cần WiFi, không cần Điểm truy cập cá nhân, không cần Internet.
 #  Chạy bằng: Chay-Truyen-Qua-Cap.bat
-#  Tuỳ chọn: -Quality 60 -Scale 1.0 -Fps 30 -Screen 0 -NoControl
+#  Tuỳ chọn (mặc định đều TỰ ĐỘNG, có thể đổi ngay trong app iPhone > Cài đặt):
+#    -Fps 60 -Bitrate 12 -Scale 0.75 -Screen 1 -Codec jpeg -Quality 60 -NoControl
 # ============================================================
 param(
-    [int]$Quality = 60,
+    [int]$Fps = 0,
+    [int]$Bitrate = 0,
     [double]$Scale = 1.0,
-    [int]$Fps = 30,
-    [int]$Screen = 0,
+    [int]$Screen = -1,
+    [string]$Codec = "auto",
+    [int]$Quality = 60,
     [int]$PhonePort = 5555,
     [switch]$NoControl
 )
@@ -20,6 +23,7 @@ $ErrorActionPreference = 'Stop'
 $cs = @'
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -397,7 +401,137 @@ public static partial class UsbScreenShare
     }
 }
 
+// ===== Thông tin màn hình: tần số quét (Hz) và vị trí DXGI (adapter/output) cho ddagrab =====
+public static partial class UsbScreenShare
+{
+    [ComImport, Guid("7b7166ec-21c7-44ae-b21a-c9ae321ae369"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IDXGIFactory
+    {
+        [PreserveSig] int SetPrivateData(ref Guid name, uint size, IntPtr data);
+        [PreserveSig] int SetPrivateDataInterface(ref Guid name, IntPtr unknown);
+        [PreserveSig] int GetPrivateData(ref Guid name, ref uint size, IntPtr data);
+        [PreserveSig] int GetParent(ref Guid riid, out IntPtr parent);
+        [PreserveSig] int EnumAdapters(uint index, out IntPtr adapter);
+    }
+
+    [ComImport, Guid("2411e7e1-12ac-4ccf-bd14-9798e8534dc0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IDXGIAdapter
+    {
+        [PreserveSig] int SetPrivateData(ref Guid name, uint size, IntPtr data);
+        [PreserveSig] int SetPrivateDataInterface(ref Guid name, IntPtr unknown);
+        [PreserveSig] int GetPrivateData(ref Guid name, ref uint size, IntPtr data);
+        [PreserveSig] int GetParent(ref Guid riid, out IntPtr parent);
+        [PreserveSig] int EnumOutputs(uint index, out IntPtr output);
+    }
+
+    [ComImport, Guid("ae02eedb-c735-4690-8d52-5a8dc20213aa"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IDXGIOutput
+    {
+        [PreserveSig] int SetPrivateData(ref Guid name, uint size, IntPtr data);
+        [PreserveSig] int SetPrivateDataInterface(ref Guid name, IntPtr unknown);
+        [PreserveSig] int GetPrivateData(ref Guid name, ref uint size, IntPtr data);
+        [PreserveSig] int GetParent(ref Guid riid, out IntPtr parent);
+        [PreserveSig] int GetDesc(out DXGI_OUTPUT_DESC desc);
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DXGI_OUTPUT_DESC
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        public int Left, Top, Right, Bottom;
+        public int AttachedToDesktop;
+        public int Rotation;
+        public IntPtr Monitor;
+    }
+
+    [DllImport("dxgi.dll")] static extern int CreateDXGIFactory1(ref Guid riid, out IntPtr factory);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DEVMODE
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+        public int dmFields;
+        public int dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+        public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public short dmLogPixels;
+        public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+        public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE dm);
+
+    /// Tần số quét hiện tại của màn hình (Hz), mặc định 60 nếu không đọc được.
+    public static int RefreshRate(int screenIndex)
+    {
+        try
+        {
+            Screen[] all = Screen.AllScreens;
+            if (screenIndex < 0 || screenIndex >= all.Length) return 60;
+            DEVMODE dm = new DEVMODE();
+            dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+            if (EnumDisplaySettings(all[screenIndex].DeviceName, -1, ref dm) && dm.dmDisplayFrequency > 1)
+                return dm.dmDisplayFrequency;
+        }
+        catch { }
+        return 60;
+    }
+
+    /// Tìm adapter/output DXGI ứng với màn hình Windows (theo tên thiết bị \\.\DISPLAYn).
+    static bool FindDxgiOutput(string deviceName, out int adapterIdx, out int outputIdx)
+    {
+        adapterIdx = 0; outputIdx = 0;
+        try
+        {
+            Guid iid = new Guid("770aae78-f26f-4dba-a829-253c83d1b387"); // IDXGIFactory1
+            IntPtr fp;
+            if (CreateDXGIFactory1(ref iid, out fp) != 0 || fp == IntPtr.Zero) return false;
+            IDXGIFactory factory = (IDXGIFactory)Marshal.GetObjectForIUnknown(fp);
+            Marshal.Release(fp);
+            try
+            {
+                for (uint a = 0; a < 16; a++)
+                {
+                    IntPtr ap;
+                    if (factory.EnumAdapters(a, out ap) != 0 || ap == IntPtr.Zero) break;
+                    IDXGIAdapter adapter = (IDXGIAdapter)Marshal.GetObjectForIUnknown(ap);
+                    Marshal.Release(ap);
+                    try
+                    {
+                        for (uint o = 0; o < 16; o++)
+                        {
+                            IntPtr op;
+                            if (adapter.EnumOutputs(o, out op) != 0 || op == IntPtr.Zero) break;
+                            IDXGIOutput output = (IDXGIOutput)Marshal.GetObjectForIUnknown(op);
+                            Marshal.Release(op);
+                            try
+                            {
+                                DXGI_OUTPUT_DESC d;
+                                if (output.GetDesc(out d) == 0 &&
+                                    string.Equals((d.DeviceName ?? "").Trim(), deviceName.Trim(), StringComparison.OrdinalIgnoreCase))
+                                {
+                                    adapterIdx = (int)a; outputIdx = (int)o;
+                                    return true;
+                                }
+                            }
+                            finally { Marshal.ReleaseComObject(output); }
+                        }
+                    }
+                    finally { Marshal.ReleaseComObject(adapter); }
+                }
+            }
+            finally { Marshal.ReleaseComObject(factory); }
+        }
+        catch { }
+        return false;
+    }
+}
+
 // ===== Truyền qua cáp USB bằng kênh usbmux của Apple (không cần mạng) =====
+//  Gói tin: [4 byte độ dài BE][1 byte loại][dữ liệu]
+//   PC -> iPhone : 1 = ảnh JPEG, 2 = thông tin/trạng thái (query string), 3 = 1 khung video H.264 (Annex B)
+//   iPhone -> PC : 10 = đã hiện xong 1 ảnh JPEG, 11 = lệnh chuột/phím, 12 = cài đặt, 13 = xin khung gốc (keyframe)
 public static partial class UsbScreenShare
 {
     static volatile bool cableRunning;
@@ -408,22 +542,146 @@ public static partial class UsbScreenShare
     public static string MuxHost = "127.0.0.1";
     public static int MuxPort = 27015;
 
+    // ffmpeg
+    public static string FfmpegPath = null;
+    public static string TestCaptureArgs = null;     // chỉ dùng khi kiểm thử
+    static volatile string encoderName = null;
+    static volatile string h264Problem = null;
+    static volatile string lastFfmpegError = "";
+    static int goodVariant = -1;
+    static readonly object procLock = new object();
+    static Process curProc;
+
+    // Cài đặt (mặc định từ PC, iPhone có thể đổi)
+    static readonly object setLock = new object();
+    static int setScreen = -1, setFps = 0, setBitrate = 0, phoneMaxFps = 60;
+    static double setScale = 1.0;
+    static string setCodec = "auto";
+    static volatile bool restartFlag;
+    static volatile bool tunnelAlive;
+    static DateTime lastKeyReq = DateTime.MinValue;
+    static readonly ManualResetEvent settingsEvent = new ManualResetEvent(false);
+
+    // Trạng thái đang chạy
+    static int curScreen, curFps, curBitrate, curW, curH, curHz;
+    static string curMode = "jpeg";
+
+    // JPEG: chờ iPhone báo đã hiện
+    static readonly object jpegLock = new object();
+    static int jpegInflight;
+
     public static string CableStatus { get { return cableStatus; } }
+    public static string Encoder { get { return encoderName ?? "(chưa có)"; } }
     public static int TakeFrameCount() { return Interlocked.Exchange(ref sentFrames, 0); }
     public static long TakeByteCount() { return Interlocked.Exchange(ref sentBytes, 0); }
 
-    public static void StartCable(int iphonePort, int quality, double sc, int fps, int screenIndex, bool control)
+    public static void StartCable(int iphonePort, int quality, double sc, int fps, int screenIndex, bool control, int bitrate, string codec)
     {
         phonePort = iphonePort;
-        Configure(quality, sc, fps, screenIndex, control);
+        setScreen = screenIndex; setFps = fps; setBitrate = bitrate; setScale = Math.Max(0.25, Math.Min(1.0, sc));
+        setCodec = string.IsNullOrEmpty(codec) ? "auto" : codec.ToLowerInvariant();
+        Configure(quality, 1.0, 30, screenIndex < 0 ? PrimaryIndex() : screenIndex, control);
         cableRunning = true;
         running = true;
-        Thread t = new Thread(CableLoop);
+        Thread t = new Thread(delegate ()
+        {
+            if (FfmpegPath != null && setCodec != "jpeg")
+            {
+                cableStatus = "Đang dò bộ mã hoá video (NVIDIA / Intel / AMD / CPU)…";
+                encoderName = DetectEncoder();
+                if (encoderName == null) h264Problem = "ffmpeg không mã hoá được H.264";
+            }
+            CableLoop();
+        });
         t.IsBackground = true;
         t.Start();
     }
 
-    public static void StopCable() { cableRunning = false; running = false; }
+    public static void StopCable()
+    {
+        cableRunning = false; running = false;
+        lock (procLock) { KillProc(curProc); }
+    }
+
+    static int PrimaryIndex()
+    {
+        Screen[] all = Screen.AllScreens;
+        for (int i = 0; i < all.Length; i++) if (all[i].Primary) return i;
+        return 0;
+    }
+
+    // ---------- ffmpeg ----------
+    static void KillProc(Process p)
+    {
+        if (p == null) return;
+        try { if (!p.HasExited) p.Kill(); } catch { }
+    }
+
+    static int RunQuiet(string exe, string args, int timeoutMs)
+    {
+        try
+        {
+            Process p = new Process();
+            p.StartInfo.FileName = exe;
+            p.StartInfo.Arguments = args;
+            p.StartInfo.UseShellExecute = false;
+            p.StartInfo.RedirectStandardOutput = true;
+            p.StartInfo.RedirectStandardError = true;
+            p.StartInfo.CreateNoWindow = true;
+            p.Start();
+            p.StandardOutput.ReadToEndAsync();
+            p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(timeoutMs)) { KillProc(p); return -1; }
+            return p.ExitCode;
+        }
+        catch { return -1; }
+    }
+
+    static string DetectEncoder()
+    {
+        string[] cands = { "h264_nvenc", "h264_qsv", "h264_amf", "libx264" };
+        foreach (string c in cands)
+        {
+            int r = RunQuiet(FfmpegPath, "-hide_banner -loglevel error -f lavfi -i color=c=black:s=1280x720:r=30 -frames:v 5 -pix_fmt nv12 -c:v " + c + " -f null -", 20000);
+            if (r == 0) return c;
+        }
+        return null;
+    }
+
+    static string EncArgs(string enc, int fps, int br)
+    {
+        string b = br + "M", half = Math.Max(1, br / 2) + "M", g = (fps * 2).ToString();
+        switch (enc)
+        {
+            case "h264_nvenc":
+                return "-c:v h264_nvenc -preset p1 -tune ull -zerolatency 1 -rc cbr -b:v " + b + " -maxrate " + b + " -bufsize " + half + " -bf 0 -g " + g + " -profile:v high";
+            case "h264_qsv":
+                return "-c:v h264_qsv -preset veryfast -b:v " + b + " -maxrate " + b + " -bufsize " + half + " -bf 0 -g " + g + " -async_depth 1 -profile:v high";
+            case "h264_amf":
+                return "-c:v h264_amf -usage ultralowlatency -quality speed -rc cbr -b:v " + b + " -maxrate " + b + " -bufsize " + half + " -bf 0 -g " + g + " -profile:v high";
+            default:
+                return "-c:v libx264 -preset ultrafast -tune zerolatency -b:v " + b + " -maxrate " + b + " -bufsize " + half + " -g " + g + " -profile:v high";
+        }
+    }
+
+    // Các cách chụp màn hình, thử lần lượt: 0 = GPU trọn gói (chỉ NVIDIA, không thu nhỏ), 1 = chụp GPU + chuyển về CPU
+    static List<string> CaptureVariants(int adapter, int output, int fps, int w, int h, bool scaled)
+    {
+        List<string> v = new List<string>();
+        if (TestCaptureArgs != null)
+        {
+            v.Add(TestCaptureArgs.Replace("{fps}", fps.ToString()).Replace("{w}", w.ToString()).Replace("{h}", h.ToString()));
+            return v;
+        }
+        string dev = "-init_hw_device d3d11va=dd:" + adapter + " -filter_hw_device dd ";
+        string grab = "ddagrab=output_idx=" + output + ":framerate=" + fps + ":draw_mouse=1";
+        if (encoderName == "h264_nvenc" && !scaled)
+            v.Add(dev + "-filter_complex \"" + grab + "[v]\" -map \"[v]\"");
+        else
+            v.Add(null);
+        v.Add(dev + "-filter_complex \"" + grab + ",hwdownload,format=bgra,scale=" + w + ":" + h + ":flags=bilinear,format=nv12[v]\" -map \"[v]\"");
+        return v;
+    }
 
     // ---------- usbmux ----------
     static string PlistMsg(string type, string extra)
@@ -443,8 +701,8 @@ public static partial class UsbScreenShare
         byte[] body = Encoding.UTF8.GetBytes(xml);
         byte[] h = new byte[16];
         WriteLE(h, 0, 16 + body.Length);
-        WriteLE(h, 4, 1);   // version: plist
-        WriteLE(h, 8, 8);   // message: plist
+        WriteLE(h, 4, 1);
+        WriteLE(h, 8, 8);
         WriteLE(h, 12, tag);
         s.Write(h, 0, 16);
         s.Write(body, 0, body.Length);
@@ -483,8 +741,7 @@ public static partial class UsbScreenShare
     static XmlNode DictGet(XmlNode dict, string key)
     {
         if (dict == null) return null;
-        XmlNode n = dict.FirstChild;
-        while (n != null)
+        for (XmlNode n = dict.FirstChild; n != null; n = n.NextSibling)
         {
             if (n.NodeType == XmlNodeType.Element && n.Name == "key" && n.InnerText == key)
             {
@@ -492,7 +749,6 @@ public static partial class UsbScreenShare
                 while (v != null && v.NodeType != XmlNodeType.Element) v = v.NextSibling;
                 return v;
             }
-            n = n.NextSibling;
         }
         return null;
     }
@@ -513,17 +769,14 @@ public static partial class UsbScreenShare
         return c;
     }
 
-    // Trả về DeviceID của iPhone cắm qua USB, -1 nếu không có
-    static int FindDevice(out string info)
+    static int FindDevice()
     {
-        info = "";
         using (TcpClient c = MuxOpen())
         {
             NetworkStream s = c.GetStream();
             s.ReadTimeout = 5000;
             MuxSend(s, PlistMsg("ListDevices", ""), 1);
-            XmlNode root = RootDict(MuxRead(s));
-            XmlNode arr = DictGet(root, "DeviceList");
+            XmlNode arr = DictGet(RootDict(MuxRead(s)), "DeviceList");
             if (arr == null) return -1;
             foreach (XmlNode d in arr.ChildNodes)
             {
@@ -533,15 +786,12 @@ public static partial class UsbScreenShare
                 XmlNode id = DictGet(d, "DeviceID") ?? DictGet(props, "DeviceID");
                 if (id == null) continue;
                 if (type != null && type.InnerText != "USB") continue;
-                XmlNode sn = DictGet(props, "SerialNumber");
-                info = sn != null ? sn.InnerText : "";
                 return int.Parse(id.InnerText, CultureInfo.InvariantCulture);
             }
         }
         return -1;
     }
 
-    // Mở đường hầm tới cổng của app trên iPhone; null nếu app chưa mở
     static TcpClient ConnectDevice(int deviceId, int port)
     {
         TcpClient c = MuxOpen();
@@ -553,8 +803,7 @@ public static partial class UsbScreenShare
             MuxSend(s, PlistMsg("Connect",
                 "<key>DeviceID</key><integer>" + deviceId + "</integer>" +
                 "<key>PortNumber</key><integer>" + swapped + "</integer>"), 2);
-            XmlNode root = RootDict(MuxRead(s));
-            XmlNode num = DictGet(root, "Number");
+            XmlNode num = DictGet(RootDict(MuxRead(s)), "Number");
             if (num != null && num.InnerText.Trim() == "0")
             {
                 s.ReadTimeout = Timeout.Infinite;
@@ -573,9 +822,8 @@ public static partial class UsbScreenShare
             TcpClient tunnel = null;
             try
             {
-                string serial;
                 int dev;
-                try { dev = FindDevice(out serial); }
+                try { dev = FindDevice(); }
                 catch (SocketException)
                 {
                     cableStatus = "Không thấy dịch vụ Apple Mobile Device trên PC. Cài iTunes / Apple Devices / 3uTools rồi chạy lại.";
@@ -592,9 +840,8 @@ public static partial class UsbScreenShare
                     cableStatus = "Đã thấy iPhone. Hãy MỞ APP 'Màn hình PC' trên iPhone.";
                     Thread.Sleep(1500); continue;
                 }
-                cableStatus = "ĐANG TRUYỀN màn hình sang iPhone.";
                 StreamTo(tunnel);
-                cableStatus = "Mất kết nối với app, đang thử lại…";
+                if (cableRunning) cableStatus = "Mất kết nối với app, đang thử lại…";
             }
             catch (Exception ex) { cableStatus = "Lỗi: " + ex.Message + " – đang thử lại…"; }
             finally { if (tunnel != null) try { tunnel.Close(); } catch { } }
@@ -602,24 +849,85 @@ public static partial class UsbScreenShare
         }
     }
 
-    static void WritePacket(Stream s, byte type, byte[] payload)
+    static void WritePacket(Stream s, byte type, byte[] payload, int off, int n)
     {
         byte[] h = new byte[5];
-        int n = payload.Length;
         h[0] = (byte)(n >> 24); h[1] = (byte)(n >> 16); h[2] = (byte)(n >> 8); h[3] = (byte)n; h[4] = type;
         s.Write(h, 0, 5);
-        if (n > 0) s.Write(payload, 0, n);
+        if (n > 0) s.Write(payload, off, n);
         s.Flush();
     }
 
+    static void WritePacket(Stream s, byte type, byte[] payload) { WritePacket(s, type, payload, 0, payload.Length); }
+
+    // ---------- Cài đặt từ iPhone ----------
+    static void ApplySettings(string q)
+    {
+        Dictionary<string, string> d = ParseQuery(q);
+        bool changed = false;
+        lock (setLock)
+        {
+            int iv; double dv; string sv;
+            if (d.TryGetValue("screen", out sv) && int.TryParse(sv, out iv) && iv != setScreen) { setScreen = iv; changed = true; }
+            if (d.TryGetValue("fps", out sv) && int.TryParse(sv, out iv) && iv != setFps) { setFps = iv; changed = true; }
+            if (d.TryGetValue("br", out sv) && int.TryParse(sv, out iv) && iv != setBitrate) { setBitrate = iv; changed = true; }
+            if (d.TryGetValue("maxfps", out sv) && int.TryParse(sv, out iv) && iv > 0 && iv != phoneMaxFps) { phoneMaxFps = iv; changed = true; }
+            if (d.TryGetValue("scale", out sv) && double.TryParse(sv, NumberStyles.Float, CultureInfo.InvariantCulture, out dv))
+            {
+                dv = Math.Max(0.25, Math.Min(1.0, dv));
+                if (Math.Abs(dv - setScale) > 0.001) { setScale = dv; changed = true; }
+            }
+            if (d.TryGetValue("codec", out sv) && sv.Length > 0 && sv != setCodec) { setCodec = sv; changed = true; }
+        }
+        if (changed) RequestRestart();
+        settingsEvent.Set();
+    }
+
+    static void RequestRestart()
+    {
+        restartFlag = true;
+        lock (procLock) { KillProc(curProc); }
+        lock (jpegLock) { Monitor.PulseAll(jpegLock); }
+    }
+
+    static string ScreenList()
+    {
+        StringBuilder sb = new StringBuilder();
+        Screen[] all = Screen.AllScreens;
+        for (int i = 0; i < all.Length; i++)
+        {
+            if (i > 0) sb.Append('|');
+            sb.Append(i).Append('~').Append(all[i].Bounds.Width).Append('x').Append(all[i].Bounds.Height)
+              .Append('~').Append(RefreshRate(i)).Append('~').Append(all[i].Primary ? 1 : 0);
+        }
+        return sb.ToString();
+    }
+
+    static void SendInfo(Stream ns)
+    {
+        string note = curMode == "jpeg" && h264Problem != null ? h264Problem :
+                      (curMode == "jpeg" && FfmpegPath == null ? "Chưa có ffmpeg trên PC: đang dùng chế độ JPEG (chậm)" : "");
+        string s = "v=2&w=" + bounds.Width + "&h=" + bounds.Height +
+                   "&control=" + (allowControl ? 1 : 0) +
+                   "&mode=" + curMode + "&enc=" + Uri.EscapeDataString(curMode == "h264" ? (encoderName ?? "") : "jpeg") +
+                   "&fps=" + curFps + "&hz=" + curHz + "&br=" + curBitrate +
+                   "&vw=" + curW + "&vh=" + curH +
+                   "&cur=" + curScreen + "&screens=" + Uri.EscapeDataString(ScreenList()) +
+                   "&ffmpeg=" + (FfmpegPath != null ? 1 : 0) +
+                   "&note=" + Uri.EscapeDataString(note);
+        WritePacket(ns, 2, Encoding.UTF8.GetBytes(s));
+    }
+
+    // ---------- Phiên truyền ----------
     static void StreamTo(TcpClient c)
     {
         c.NoDelay = true;
         c.SendBufferSize = 1 << 20;
         NetworkStream ns = c.GetStream();
-        object lk = new object();
-        int inflight = 0;
-        bool alive = true;
+        tunnelAlive = true;
+        restartFlag = false;
+        settingsEvent.Reset();
+        lock (jpegLock) { jpegInflight = 0; }
 
         Thread reader = new Thread(delegate ()
         {
@@ -633,71 +941,285 @@ public static partial class UsbScreenShare
                     if (len < 0 || len > 1048576) break;
                     byte[] p = new byte[len];
                     ReadExact(ns, p, 0, len);
-                    if (h[4] == 10)
+                    switch (h[4])
                     {
-                        lock (lk) { if (inflight > 0) inflight--; Monitor.PulseAll(lk); }
-                    }
-                    else if (h[4] == 11 && allowControl)
-                    {
-                        try { DoInput(ParseQuery(Encoding.UTF8.GetString(p))); } catch { }
+                        case 10:
+                            lock (jpegLock) { if (jpegInflight > 0) jpegInflight--; Monitor.PulseAll(jpegLock); }
+                            break;
+                        case 11:
+                            if (allowControl) { try { DoInput(ParseQuery(Encoding.UTF8.GetString(p))); } catch { } }
+                            break;
+                        case 12:
+                            ApplySettings(Encoding.UTF8.GetString(p));
+                            break;
+                        case 13:
+                            if (curMode == "h264" && (DateTime.UtcNow - lastKeyReq).TotalSeconds > 1)
+                            {
+                                lastKeyReq = DateTime.UtcNow;
+                                RequestRestart();
+                            }
+                            break;
                     }
                 }
             }
             catch { }
-            lock (lk) { alive = false; Monitor.PulseAll(lk); }
+            tunnelAlive = false;
+            RequestRestart();
         });
         reader.IsBackground = true;
         reader.Start();
 
         try
         {
-            WritePacket(ns, 2, Encoding.ASCII.GetBytes(bounds.Width + "x" + bounds.Height + (allowControl ? ";control" : "")));
-            while (cableRunning)
+            // Báo thông tin ban đầu rồi chờ iPhone gửi cài đặt (tối đa 1,5 giây)
+            PlanStream();
+            SendInfo(ns);
+            settingsEvent.WaitOne(1500);
+
+            while (cableRunning && tunnelAlive)
             {
-                lock (lk)
+                restartFlag = false;
+                PlanStream();
+                SendInfo(ns);
+                if (curMode == "h264")
                 {
-                    DateTime waitStart = DateTime.UtcNow;
-                    while (alive && inflight >= 2)
+                    cableStatus = string.Format("ĐANG TRUYỀN video H.264 ({0}) {1}x{2} @{3}fps {4}Mbps – màn hình {5}",
+                        encoderName, curW, curH, curFps, curBitrate, curScreen + 1);
+                    bool ok = RunH264(ns);
+                    if (!ok && !restartFlag && tunnelAlive)
                     {
-                        Monitor.Wait(lk, 1000);
-                        // App bị treo / chạy nền quá lâu: bỏ qua khung đang chờ để không kẹt
-                        if ((DateTime.UtcNow - waitStart).TotalSeconds > 5) { inflight = 0; break; }
+                        h264Problem = "Không chạy được ffmpeg/ddagrab: " + lastFfmpegError + " → dùng JPEG";
+                        cableStatus = h264Problem;
                     }
-                    if (!alive) break;
                 }
-                byte[] f = Capture();
-                if (f == null) { Thread.Sleep(100); continue; }
-                WritePacket(ns, 1, f);
-                lock (lk) { inflight++; }
-                Interlocked.Increment(ref sentFrames);
-                Interlocked.Add(ref sentBytes, f.Length);
+                else
+                {
+                    cableStatus = string.Format("ĐANG TRUYỀN ảnh JPEG – màn hình {0}{1}", curScreen + 1,
+                        h264Problem != null ? " (" + h264Problem + ")" : (FfmpegPath == null ? " (chưa có ffmpeg nên chậm)" : ""));
+                    RunJpeg(ns);
+                }
             }
         }
         catch { }
-        finally { try { c.Close(); } catch { } }
+        finally
+        {
+            tunnelAlive = false;
+            lock (procLock) { KillProc(curProc); }
+            try { c.Close(); } catch { }
+        }
+    }
+
+    static void PlanStream()
+    {
+        int scr, fps, br; double sc; string codec;
+        lock (setLock) { scr = setScreen; fps = setFps; br = setBitrate; sc = setScale; codec = setCodec; }
+        Screen[] all = Screen.AllScreens;
+        if (scr < 0 || scr >= all.Length) scr = PrimaryIndex();
+        curScreen = scr;
+        bounds = all[scr].Bounds;
+        curHz = RefreshRate(scr);
+        int maxFps = phoneMaxFps > 0 ? phoneMaxFps : 60;
+        curFps = fps > 0 ? fps : Math.Min(curHz, maxFps);
+        curFps = Math.Max(10, Math.Min(240, curFps));
+        curW = Math.Max(2, ((int)(bounds.Width * sc)) & ~1);
+        curH = Math.Max(2, ((int)(bounds.Height * sc)) & ~1);
+        curBitrate = br > 0 ? br : (int)Math.Max(4, Math.Min(60, Math.Round(curW * (double)curH * curFps * 0.09 / 1e6)));
+        bool canH264 = FfmpegPath != null && encoderName != null && h264Problem == null;
+        curMode = (codec != "jpeg" && canH264) ? "h264" : "jpeg";
+        // JPEG dùng chung khung giới hạn FPS và tỉ lệ
+        scale = sc;
+        minFrameMs = 1000 / Math.Max(1, curFps);
+    }
+
+    static bool RunH264(Stream ns)
+    {
+        int adapter = 0, output = curScreen;
+        Screen[] all = Screen.AllScreens;
+        if (!FindDxgiOutput(all[curScreen].DeviceName, out adapter, out output)) { adapter = 0; output = curScreen; }
+        bool scaled = curW != (bounds.Width & ~1) || curH != (bounds.Height & ~1);
+        List<string> variants = CaptureVariants(adapter, output, curFps, curW, curH, scaled);
+        string common = " -an " + EncArgs(encoderName, curFps, curBitrate) +
+                        " -bsf:v h264_metadata=aud=insert -flush_packets 1 -f h264 pipe:1";
+
+        int start = (goodVariant >= 0 && goodVariant < variants.Count) ? goodVariant : 0;
+        for (int i = start; i < variants.Count; i++)
+        {
+            if (variants[i] == null) continue;
+            string args = "-hide_banner -loglevel error -fflags nobuffer " + variants[i] + common;
+            int r = RunFfmpeg(ns, args);
+            if (r == 1) { goodVariant = i; return true; }
+            if (restartFlag || !tunnelAlive) return true;
+        }
+        return false;
+    }
+
+    // 1 = đã truyền được (rồi dừng vì đổi cài đặt / mất kết nối), 0 = ffmpeg không ra hình
+    static int RunFfmpeg(Stream ns, string args)
+    {
+        Process p = new Process();
+        p.StartInfo.FileName = FfmpegPath;
+        p.StartInfo.Arguments = args;
+        p.StartInfo.UseShellExecute = false;
+        p.StartInfo.RedirectStandardOutput = true;
+        p.StartInfo.RedirectStandardError = true;
+        p.StartInfo.CreateNoWindow = true;
+        string lastErr = "";
+        p.ErrorDataReceived += delegate (object s, DataReceivedEventArgs e) { if (!string.IsNullOrEmpty(e.Data)) lastErr = e.Data; };
+        bool any = false;
+        try { p.Start(); }
+        catch (Exception ex) { lastFfmpegError = ex.Message; return 0; }
+        p.BeginErrorReadLine();
+        lock (procLock) { curProc = p; }
+        if (restartFlag || !tunnelAlive) KillProc(p);
+        System.Threading.Timer watchdog = new System.Threading.Timer(delegate (object o) { if (!any) KillProc(p); }, null, 10000, Timeout.Infinite);
+        try
+        {
+            Stream so = p.StandardOutput.BaseStream;
+            byte[] buf = new byte[1 << 20];
+            int len = 0, auStart = -1;
+            while (!restartFlag && tunnelAlive)
+            {
+                if (len == buf.Length)
+                {
+                    if (buf.Length >= 32 << 20) { len = 0; auStart = -1; }
+                    else Array.Resize(ref buf, buf.Length * 2);
+                }
+                int n = so.Read(buf, len, buf.Length - len);
+                if (n <= 0) break;
+                int scanFrom = Math.Max(0, len - 4);
+                len += n;
+                // Mỗi khung bắt đầu bằng AUD: 00 00 (00) 01 09
+                for (int i = scanFrom; i + 3 < len; i++)
+                {
+                    if (buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1 && (buf[i + 3] & 0x1F) == 9)
+                    {
+                        int s = (i > 0 && buf[i - 1] == 0) ? i - 1 : i;
+                        if (auStart >= 0 && s > auStart)
+                        {
+                            try { WritePacket(ns, 3, buf, auStart, s - auStart); }
+                            catch { tunnelAlive = false; break; }
+                            any = true;
+                            Interlocked.Increment(ref sentFrames);
+                            Interlocked.Add(ref sentBytes, s - auStart);
+                        }
+                        auStart = s;
+                        i += 3;
+                    }
+                }
+                if (auStart > 0)
+                {
+                    Buffer.BlockCopy(buf, auStart, buf, 0, len - auStart);
+                    len -= auStart; auStart = 0;
+                }
+                else if (auStart < 0 && len > 4)
+                {
+                    Buffer.BlockCopy(buf, len - 4, buf, 0, 4);
+                    len = 4;
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            watchdog.Dispose();
+            KillProc(p);
+            lock (procLock) { if (curProc == p) curProc = null; }
+        }
+        if (!any) { lastFfmpegError = lastErr.Length > 0 ? lastErr : "ffmpeg không xuất hình"; return 0; }
+        return 1;
+    }
+
+    static void RunJpeg(Stream ns)
+    {
+        while (!restartFlag && tunnelAlive && cableRunning)
+        {
+            lock (jpegLock)
+            {
+                DateTime waitStart = DateTime.UtcNow;
+                while (tunnelAlive && !restartFlag && jpegInflight >= 2)
+                {
+                    Monitor.Wait(jpegLock, 500);
+                    if ((DateTime.UtcNow - waitStart).TotalSeconds > 5) { jpegInflight = 0; break; }
+                }
+            }
+            if (restartFlag || !tunnelAlive) break;
+            byte[] f = Capture();
+            if (f == null) { Thread.Sleep(100); continue; }
+            WritePacket(ns, 1, f);
+            lock (jpegLock) { jpegInflight++; }
+            Interlocked.Increment(ref sentFrames);
+            Interlocked.Add(ref sentBytes, f.Length);
+        }
     }
 }
 '@
 
 try {
-    Add-Type -TypeDefinition $cs -ReferencedAssemblies System.Drawing, System.Windows.Forms, System.Xml
+    Add-Type -TypeDefinition $cs -ReferencedAssemblies System.Drawing, System.Windows.Forms, System.Xml, System.Core
 } catch {
     Write-Host "Lỗi biên dịch: $($_.Exception.Message)" -ForegroundColor Red
     exit 1
 }
 
+# ---------- Tìm ffmpeg (để truyền video H.264 mượt, FPS cao) ----------
+function Find-Ffmpeg {
+    $cands = @(
+        (Join-Path $PSScriptRoot 'ffmpeg\bin\ffmpeg.exe'),
+        (Join-Path $PSScriptRoot 'ffmpeg.exe')
+    )
+    foreach ($c in $cands) { if (Test-Path $c) { return $c } }
+    $cmd = Get-Command ffmpeg -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    return $null
+}
+
+$ff = Find-Ffmpeg
+if (-not $ff -and $Codec -ne 'jpeg') {
+    Write-Host ""
+    Write-Host "  Chưa có ffmpeg. ffmpeg giúp truyền VIDEO H.264 bằng card đồ hoạ: mượt 60-144 fps." -ForegroundColor Yellow
+    Write-Host "  Không có ffmpeg thì vẫn chạy được nhưng chỉ ở chế độ ảnh JPEG (~10 fps)." -ForegroundColor Yellow
+    Write-Host "  Nguồn tải: github.com/BtbN/FFmpeg-Builds (bản win64-gpl, khoảng 130 MB)." -ForegroundColor DarkGray
+    $ans = Read-Host "  Tải ffmpeg về thư mục pc\ffmpeg ngay bây giờ? (Y/N)"
+    if ($ans -match '^[yYcC]') {
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $ProgressPreference = 'SilentlyContinue'
+            $zip = Join-Path $env:TEMP 'ffmpeg-usbscreen.zip'
+            $tmp = Join-Path $env:TEMP 'ffmpeg-usbscreen'
+            Write-Host "  Đang tải… (tuỳ mạng, có thể mất vài phút)"
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip' -OutFile $zip
+            Write-Host "  Đang giải nén…"
+            if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+            Expand-Archive -Path $zip -DestinationPath $tmp -Force
+            $bin = Get-ChildItem -Path $tmp -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+            $dest = Join-Path $PSScriptRoot 'ffmpeg\bin'
+            New-Item -ItemType Directory -Force -Path $dest | Out-Null
+            Copy-Item $bin.FullName (Join-Path $dest 'ffmpeg.exe') -Force
+            Remove-Item $zip -Force -ErrorAction SilentlyContinue
+            Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+            $ff = Find-Ffmpeg
+            Write-Host "  Xong: $ff" -ForegroundColor Green
+        } catch {
+            Write-Host "  Tải ffmpeg thất bại: $($_.Exception.Message)" -ForegroundColor Red
+            Write-Host "  Bạn có thể tự tải bản win64-gpl, chép ffmpeg.exe vào thư mục pc\ffmpeg\bin" -ForegroundColor Yellow
+        }
+    }
+}
+
 [UsbScreenShare]::DpiAware()
-[UsbScreenShare]::StartCable($PhonePort, $Quality, $Scale, $Fps, $Screen, (-not $NoControl))
+if ($ff) { [UsbScreenShare]::FfmpegPath = $ff }
+[UsbScreenShare]::StartCable($PhonePort, $Quality, $Scale, $Fps, $Screen, (-not $NoControl), $Bitrate, $Codec)
 
 Write-Host ""
 Write-Host "  ======================================================" -ForegroundColor Cyan
 Write-Host "    TRUYỀN MÀN HÌNH PC -> APP iPHONE QUA CÁP (KHÔNG MẠNG)" -ForegroundColor Cyan
 Write-Host "  ======================================================" -ForegroundColor Cyan
-Write-Host ("  Màn hình: {0}   Chất lượng: {1}   Tỉ lệ: {2}   FPS tối đa: {3}" -f [UsbScreenShare]::ScreenSize, $Quality, $Scale, $Fps)
+Write-Host ("  ffmpeg: {0}" -f $(if ($ff) { $ff } else { "KHÔNG CÓ → chế độ JPEG (chậm)" }))
+Write-Host ("  FPS: {0}   Bitrate: {1}   Tỉ lệ: {2}   (đổi được trong app iPhone > Cài đặt)" -f $(if ($Fps -gt 0) { $Fps } else { "tự động = tần số quét Windows" }), $(if ($Bitrate -gt 0) { "$Bitrate Mbps" } else { "tự động" }), $Scale)
 Write-Host ("  Điều khiển chuột/phím từ iPhone: {0}" -f $(if ($NoControl) { "TẮT" } else { "BẬT" }))
 $screens = [UsbScreenShare]::ListScreens()
 if ($screens.Length -gt 1) {
-    Write-Host "  Các màn hình (chọn bằng -Screen số):" -ForegroundColor DarkGray
+    Write-Host "  Các màn hình (chọn trong app iPhone > Cài đặt > Màn hình truyền):" -ForegroundColor DarkGray
     foreach ($s in $screens) { Write-Host "     $s" -ForegroundColor DarkGray }
 }
 Write-Host ""
@@ -717,7 +1239,7 @@ try {
             $last = $st
         }
         if ($st -like 'ĐANG TRUYỀN*') {
-            $Host.UI.RawUI.WindowTitle = ("iPhone qua cáp: {0} fps · {1:N1} Mbps" -f $f, ($b * 8 / 1e6))
+            $Host.UI.RawUI.WindowTitle = ("iPhone qua cáp: {0} fps · {1:N1} Mbps · {2}" -f $f, ($b * 8 / 1e6), [UsbScreenShare]::Encoder)
         } else {
             $Host.UI.RawUI.WindowTitle = "Truyền màn hình sang iPhone qua cáp USB"
         }

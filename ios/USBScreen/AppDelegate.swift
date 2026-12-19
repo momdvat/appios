@@ -12,11 +12,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         w.rootViewController = ViewController()
         w.makeKeyAndVisible()
         window = w
-        UIApplication.shared.isIdleTimerDisabled = true   // không tự khoá màn hình khi đang xem
         return true
-    }
-
-    func applicationDidBecomeActive(_ application: UIApplication) {
-        UIApplication.shared.isIdleTimerDisabled = true
     }
 }

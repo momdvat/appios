@@ -12,19 +12,30 @@ final class KeyField: UITextField {
 
 final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
     private let server = FrameServer(port: 5555)
+    private let settings = Settings.shared
 
     private let scroll = UIScrollView()
+    private let container = UIView()
     private let imageView = UIImageView()
+    private let videoView = VideoView()
+    private lazy var renderer = H264Renderer(layer: videoView.displayLayer)
+
     private let statusLabel = UILabel()
-    private let fpsLabel = UILabel()
+    private let statsLabel = UILabel()
     private let bar = UIStackView()
-    private let ctlButton = UIButton(type: .system)
+    private let setButton = UIButton(type: .system)
     private let kbButton = UIButton(type: .system)
+    private let ctlButton = UIButton(type: .system)
     private let hideButton = UIButton(type: .system)
     private let keyField = KeyField()
 
+    private var info = PCInfo()
+    private var connected = false
+    private var sentSettings = false
     private var controlMode = false
-    private var controlAllowed = false
+    private var barVisible = true
+    private weak var settingsVC: SettingsViewController?
+
     private var frames = 0
     private var bytes = 0
     private var sentText = ""
@@ -41,6 +52,7 @@ final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldD
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { settings.orientation.mask }
 
     // MARK: - Giao diện
 
@@ -51,17 +63,22 @@ final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldD
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.delegate = self
         scroll.minimumZoomScale = 1
-        scroll.maximumZoomScale = 5
         scroll.showsVerticalScrollIndicator = false
         scroll.showsHorizontalScrollIndicator = false
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.backgroundColor = .black
         view.addSubview(scroll)
 
-        imageView.contentMode = .scaleAspectFit
-        imageView.isUserInteractionEnabled = true
+        container.clipsToBounds = true
+        container.backgroundColor = .black
+        scroll.addSubview(container)
+
         imageView.backgroundColor = .black
-        scroll.addSubview(imageView)
+        imageView.isHidden = true
+        container.addSubview(imageView)
+        videoView.backgroundColor = .black
+        videoView.isHidden = true
+        container.addSubview(videoView)
 
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.textColor = UIColor(white: 0.8, alpha: 1)
@@ -71,26 +88,26 @@ final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldD
         statusLabel.text = FrameServer.waitingText
         view.addSubview(statusLabel)
 
-        fpsLabel.translatesAutoresizingMaskIntoConstraints = false
-        fpsLabel.textColor = UIColor(red: 0.6, green: 1, blue: 0.6, alpha: 1)
-        fpsLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        fpsLabel.backgroundColor = UIColor(white: 0, alpha: 0.55)
-        fpsLabel.layer.cornerRadius = 5
-        fpsLabel.clipsToBounds = true
-        view.addSubview(fpsLabel)
+        statsLabel.translatesAutoresizingMaskIntoConstraints = false
+        statsLabel.textColor = UIColor(red: 0.6, green: 1, blue: 0.6, alpha: 1)
+        statsLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        statsLabel.backgroundColor = UIColor(white: 0, alpha: 0.55)
+        statsLabel.layer.cornerRadius = 5
+        statsLabel.clipsToBounds = true
+        view.addSubview(statsLabel)
 
-        style(ctlButton, "Điều khiển")
+        style(setButton, "⚙︎ Cài đặt")
         style(kbButton, "⌨︎")
+        style(ctlButton, "Điều khiển")
         style(hideButton, "Ẩn")
-        ctlButton.addTarget(self, action: #selector(toggleControl), for: .touchUpInside)
+        setButton.addTarget(self, action: #selector(openSettings), for: .touchUpInside)
         kbButton.addTarget(self, action: #selector(showKeyboard), for: .touchUpInside)
+        ctlButton.addTarget(self, action: #selector(toggleControl), for: .touchUpInside)
         hideButton.addTarget(self, action: #selector(hideBar), for: .touchUpInside)
-        ctlButton.isHidden = true
-        kbButton.isHidden = true
         bar.axis = .horizontal
         bar.spacing = 8
         bar.translatesAutoresizingMaskIntoConstraints = false
-        [kbButton, ctlButton, hideButton].forEach { bar.addArrangedSubview($0) }
+        [setButton, kbButton, ctlButton, hideButton].forEach { bar.addArrangedSubview($0) }
         view.addSubview(bar)
 
         keyField.frame = CGRect(x: -100, y: -100, width: 10, height: 10)
@@ -118,66 +135,34 @@ final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldD
             statusLabel.widthAnchor.constraint(lessThanOrEqualTo: g.widthAnchor, constant: -40),
             bar.topAnchor.constraint(equalTo: g.topAnchor, constant: 6),
             bar.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -6),
-            fpsLabel.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 6),
-            fpsLabel.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -6),
+            statsLabel.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 6),
+            statsLabel.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -6),
         ])
 
         setupGestures()
-        setControl(false)
+        hookServer()
+        applyLocalSettings()
+        setControl(settings.controlOnStart)
 
-        server.onStatus = { [weak self] text, connected in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                if !connected {
-                    self.statusLabel.text = text
-                    self.statusLabel.isHidden = false
-                    self.imageView.image = nil
-                }
-            }
-        }
-        server.onInfo = { [weak self] info in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.controlAllowed = info.contains("control")
-                self.ctlButton.isHidden = !self.controlAllowed
-                self.kbButton.isHidden = !self.controlAllowed
-                if !self.controlAllowed { self.setControl(false) }
-            }
-        }
-        server.onFrame = { [weak self] data in
-            // Giải mã ảnh ngay trên luồng nhận để không làm giật giao diện
-            var img = UIImage(data: data)
-            if #available(iOS 15.0, *) { img = img?.preparingForDisplay() ?? img }
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                if let img = img {
-                    self.imageView.image = img
-                    self.statusLabel.isHidden = true
-                }
-                self.frames += 1
-                self.bytes += data.count
-                self.server.sendAck()
-            }
-        }
-        server.start()
+        NotificationCenter.default.addObserver(self, selector: #selector(becameActive),
+                                               name: UIApplication.didBecomeActiveNotification, object: nil)
 
-        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            guard let self = self else { return }
-            let mbps = Double(self.bytes) * 8 / 1_000_000
-            self.fpsLabel.text = self.server.isConnected
-                ? String(format: " %ld fps · %.1f Mbps%@ ", self.frames, mbps, self.controlMode ? " · ĐIỀU KHIỂN" : "")
-                : " chưa kết nối "
-            self.frames = 0
-            self.bytes = 0
-        }
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tickStats() }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        applyOrientation()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         if scroll.zoomScale == 1 {
-            imageView.frame = scroll.bounds
+            container.frame = scroll.bounds
             scroll.contentSize = scroll.bounds.size
         }
+        imageView.frame = container.bounds
+        videoView.frame = container.bounds
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -185,7 +170,7 @@ final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldD
         scroll.setZoomScale(1, animated: false)
     }
 
-    func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { container }
 
     private func style(_ b: UIButton, _ title: String) {
         b.setTitle(title, for: .normal)
@@ -212,12 +197,147 @@ final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldD
         return v
     }
 
+    // MARK: - Kết nối với PC
+
+    private func hookServer() {
+        renderer.onNeedKeyframe = { [weak self] in self?.server.requestKeyframe() }
+
+        server.onStatus = { [weak self] text, isConnected in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.connected = isConnected
+                if !isConnected {
+                    self.sentSettings = false
+                    self.info = PCInfo()
+                    self.settingsVC?.info = self.info
+                    self.statusLabel.text = text
+                    self.statusLabel.isHidden = false
+                    self.imageView.image = nil
+                    self.imageView.isHidden = true
+                    self.videoView.isHidden = true
+                    self.renderer.reset()
+                }
+            }
+        }
+
+        server.onInfo = { [weak self] text in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.info = PCInfo.parse(text)
+                if !self.sentSettings {
+                    self.sentSettings = true
+                    self.server.sendSettings(self.settings.remoteQuery)
+                }
+                let isVideo = self.info.mode == "h264"
+                self.videoView.isHidden = !isVideo
+                self.imageView.isHidden = isVideo
+                if isVideo { self.renderer.reset() }
+                self.ctlButton.isHidden = !self.info.control
+                self.kbButton.isHidden = !self.info.control
+                if !self.info.control { self.setControl(false) }
+                self.settingsVC?.info = self.info
+            }
+        }
+
+        server.onVideo = { [weak self] data in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if self.videoView.isHidden { self.videoView.isHidden = false; self.imageView.isHidden = true }
+                self.renderer.enqueue(data)
+                self.statusLabel.isHidden = true
+                self.frames += 1
+                self.bytes += data.count
+            }
+        }
+
+        server.onFrame = { [weak self] data in
+            // Ảnh JPEG: giải mã trên luồng nhận để không giật giao diện
+            var img = UIImage(data: data)
+            if #available(iOS 15.0, *) { img = img?.preparingForDisplay() ?? img }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if let img = img {
+                    self.imageView.image = img
+                    self.imageView.isHidden = false
+                    self.videoView.isHidden = true
+                    self.statusLabel.isHidden = true
+                }
+                self.frames += 1
+                self.bytes += data.count
+                self.server.sendAck()
+            }
+        }
+        server.start()
+    }
+
+    @objc private func becameActive() {
+        UIApplication.shared.isIdleTimerDisabled = settings.keepAwake
+        // Quay lại từ nền: bộ giải mã cần khung gốc mới
+        renderer.reset()
+        if connected { server.requestKeyframe() }
+    }
+
+    private func tickStats() {
+        let mbps = Double(bytes) * 8 / 1_000_000
+        if connected && !info.mode.isEmpty {
+            let kind = info.mode == "h264" ? "H.264 \(info.encoder)" : "JPEG"
+            statsLabel.text = String(format: " %ld fps · %.1f Mbps · %@%@ ", frames, mbps, kind, controlMode ? " · ĐIỀU KHIỂN" : "")
+        } else {
+            statsLabel.text = " chưa kết nối "
+        }
+        frames = 0
+        bytes = 0
+    }
+
+    // MARK: - Cài đặt
+
+    @objc private func openSettings() {
+        let vc = SettingsViewController()
+        vc.info = info
+        vc.onChange = { [weak self] remote in
+            guard let self = self else { return }
+            self.applyLocalSettings()
+            if remote && self.connected { self.server.sendSettings(self.settings.remoteQuery) }
+        }
+        settingsVC = vc
+        let nav = UINavigationController(rootViewController: vc)
+        present(nav, animated: true)
+    }
+
+    private func applyLocalSettings() {
+        let fit = settings.fit
+        imageView.contentMode = fit.contentMode
+        videoView.displayLayer.videoGravity = fit.gravity
+        statsLabel.isHidden = !settings.showStats
+        scroll.maximumZoomScale = settings.allowZoom ? 5 : 1
+        if !settings.allowZoom { scroll.setZoomScale(1, animated: false) }
+        UIApplication.shared.isIdleTimerDisabled = settings.keepAwake
+        setBar(visible: !settings.hideButtons, animated: false)
+        applyOrientation()
+    }
+
+    private func applyOrientation() {
+        let lock = settings.orientation
+        if #available(iOS 16.0, *) {
+            setNeedsUpdateOfSupportedInterfaceOrientations()
+            if lock != .auto, let scene = view.window?.windowScene {
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: lock.mask)) { _ in }
+            }
+        } else {
+            if lock != .auto {
+                let target: UIInterfaceOrientation = lock == .portrait ? .portrait : .landscapeRight
+                UIDevice.current.setValue(target.rawValue, forKey: "orientation")
+            }
+            UIViewController.attemptRotationToDeviceOrientation()
+        }
+    }
+
     // MARK: - Chế độ
 
     @objc private func toggleControl() { setControl(!controlMode) }
 
     private func setControl(_ on: Bool) {
-        controlMode = on && controlAllowed
+        controlMode = on && (info.control || !connected)
         ctlButton.backgroundColor = controlMode ? UIColor.systemBlue : UIColor(white: 0.16, alpha: 0.85)
         scroll.panGestureRecognizer.isEnabled = !controlMode
         scroll.pinchGestureRecognizer?.isEnabled = !controlMode
@@ -226,11 +346,13 @@ final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldD
         viewTapG?.isEnabled = !controlMode
     }
 
-    @objc private func hideBar() { setBar(hidden: true) }
+    @objc private func hideBar() { setBar(visible: false, animated: true) }
 
-    private func setBar(hidden: Bool) {
-        UIView.animate(withDuration: 0.2) { self.bar.alpha = hidden ? 0 : 1 }
-        bar.isUserInteractionEnabled = !hidden
+    private func setBar(visible: Bool, animated: Bool) {
+        barVisible = visible
+        bar.isUserInteractionEnabled = visible
+        let apply = { self.bar.alpha = visible ? 1 : 0 }
+        if animated { UIView.animate(withDuration: 0.2, animations: apply) } else { apply() }
     }
 
     // MARK: - Cảm ứng -> chuột
@@ -247,24 +369,50 @@ final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldD
         wheelG.minimumNumberOfTouches = 2
         wheelG.maximumNumberOfTouches = 2
         let gs: [UIGestureRecognizer] = [longG, tapG, dragG, wheelG]
-        gs.forEach { imageView.addGestureRecognizer($0) }
+        gs.forEach { container.addGestureRecognizer($0) }
 
         viewTapG = UITapGestureRecognizer(target: self, action: #selector(onViewTap))
-        imageView.addGestureRecognizer(viewTapG)
+        container.addGestureRecognizer(viewTapG)
 
-        // Chạm 3 ngón ở bất kỳ chế độ nào: hiện/ẩn thanh nút
+        // Chạm 3 ngón ở mọi chế độ: hiện/ẩn thanh nút
         let three = UITapGestureRecognizer(target: self, action: #selector(onThree))
         three.numberOfTouchesRequired = 3
         view.addGestureRecognizer(three)
     }
 
-    @objc private func onViewTap() { setBar(hidden: bar.alpha > 0.5) }
-    @objc private func onThree() { setBar(hidden: bar.alpha > 0.5) }
+    @objc private func onViewTap() { setBar(visible: !barVisible, animated: true) }
+    @objc private func onThree() { setBar(visible: !barVisible, animated: true) }
+
+    /// Kích thước nội dung (pixel) đang hiển thị
+    private var contentSize: CGSize {
+        if !videoView.isHidden {
+            if renderer.videoSize.width > 0 { return renderer.videoSize }
+            if info.videoW > 0 { return CGSize(width: info.videoW, height: info.videoH) }
+        }
+        if let img = imageView.image { return img.size }
+        if info.width > 0 { return CGSize(width: info.width, height: info.height) }
+        return .zero
+    }
+
+    /// Vùng hình thật sự được vẽ trong container (theo chế độ tỉ lệ)
+    private func contentRect() -> CGRect? {
+        let size = contentSize
+        let b = container.bounds
+        guard size.width > 0, size.height > 0, b.width > 0, b.height > 0 else { return nil }
+        switch settings.fit {
+        case .fit:
+            return AVMakeRect(aspectRatio: size, insideRect: b)
+        case .fill:
+            let s = max(b.width / size.width, b.height / size.height)
+            let w = size.width * s, h = size.height * s
+            return CGRect(x: b.midX - w / 2, y: b.midY - h / 2, width: w, height: h)
+        case .stretch:
+            return b
+        }
+    }
 
     private func norm(_ p: CGPoint) -> (Double, Double)? {
-        guard let img = imageView.image, img.size.width > 0 else { return nil }
-        let r = AVMakeRect(aspectRatio: img.size, insideRect: imageView.bounds)
-        guard r.width > 0, r.height > 0 else { return nil }
+        guard let r = contentRect(), r.width > 0, r.height > 0 else { return nil }
         let x = min(max((p.x - r.minX) / r.width, 0), 1)
         let y = min(max((p.y - r.minY) / r.height, 0), 1)
         return (Double(x), Double(y))
@@ -281,29 +429,30 @@ final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldD
     }
 
     @objc private func onTap(_ g: UITapGestureRecognizer) {
-        cmd("click", at: g.location(in: imageView))   // chạm 2 lần nhanh = Windows hiểu là nhấp đúp
+        cmd("click", at: g.location(in: container))   // chạm 2 lần nhanh = Windows hiểu là nhấp đúp
     }
 
     @objc private func onLong(_ g: UILongPressGestureRecognizer) {
         if g.state == .began {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            cmd("right", at: g.location(in: imageView))
+            cmd("right", at: g.location(in: container))
         }
     }
 
     @objc private func onDrag(_ g: UIPanGestureRecognizer) {
-        let p = g.location(in: imageView)
+        let p = g.location(in: container)
         switch g.state {
         case .began:
-            let t = g.translation(in: imageView)
+            let t = g.translation(in: container)
             cmd("down", at: CGPoint(x: p.x - t.x, y: p.y - t.y))
             cmd("move", at: p)
         case .changed:
             let now = CACurrentMediaTime()
-            if now - lastMove > 0.025 { lastMove = now; cmd("move", at: p) }
+            if now - lastMove > 0.012 { lastMove = now; cmd("move", at: p) }
         case .ended, .cancelled, .failed:
             cmd("up", at: p)
-        default: break
+        default:
+            break
         }
     }
 
@@ -316,13 +465,16 @@ final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldD
         case .changed:
             wheelAccum += y - lastWheelY
             lastWheelY = y
-            let step: CGFloat = 12
+            let steps: [CGFloat] = [18, 18, 12, 6]
+            let step = steps[max(1, min(3, settings.scrollSpeed))]
             if abs(wheelAccum) >= step {
                 let n = Int(wheelAccum / step)
-                cmd("wheel", extra: "d=\(n * 40)")
+                let dir = settings.naturalScroll ? 1 : -1
+                cmd("wheel", extra: "d=\(n * 40 * dir)")
                 wheelAccum -= CGFloat(n) * step
             }
-        default: break
+        default:
+            break
         }
     }
 

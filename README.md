@@ -1,91 +1,109 @@
-# Màn hình PC → iPhone qua cáp USB (không cần mạng)
+# Màn hình PC → iPhone qua cáp USB (không cần mạng) – v2
 
-Truyền thẳng màn hình máy tính Windows sang iPhone bằng **dây cáp**: không cần WiFi, không cần Điểm truy cập cá nhân, không cần Internet. Game cloud hay mạng của PC không bị ảnh hưởng gì.
+Truyền màn hình Windows sang iPhone bằng **dây cáp**: không cần WiFi, không cần Điểm truy cập, không cần Internet.
 
-Bộ này có 2 phần:
+**Có gì mới trong v2**
+- **Video H.264 dùng card đồ hoạ** (NVIDIA / Intel / AMD; không có thì dùng CPU). FPS tự động bằng tần số quét của Windows (60/120/144 Hz…), tối đa bằng màn iPhone (60, hoặc 120 với iPhone ProMotion). Bản cũ dùng ảnh JPEG chỉ được khoảng 10 fps.
+- **Biến iPhone thành màn hình phụ** (mở rộng màn hình Windows).
+- **Trang Cài đặt trong app iPhone** (nút ⚙︎): màn hình truyền, FPS, chất lượng, độ phân giải, kiểu truyền, tỉ lệ khung hình, chiều màn hình, ẩn nút toàn màn hình, hiện FPS, phóng to, giữ màn hình sáng, điều khiển, cuộn…
 
 | Thư mục | Chạy ở đâu | Vai trò |
 |---|---|---|
-| `pc/` | Máy tính Windows | Chụp màn hình rồi gửi qua cáp. Dùng đúng dịch vụ Apple Mobile Device mà iTunes và 3uTools cũng dùng. |
-| `ios/` | iPhone (app **"Màn hình PC"**) | Nhận hình qua cáp và hiển thị. Cảm ứng được gửi ngược về PC để điều khiển chuột và bàn phím. |
+| `pc/` | Windows | Chụp màn hình bằng DirectX (ffmpeg `ddagrab`), mã hoá H.264 và gửi qua cáp. |
+| `ios/` | iPhone (app **"Màn hình PC"**) | Giải mã bằng phần cứng iPhone, hiển thị, và gửi cảm ứng/phím về PC. |
 
 ---
 
-## BƯỚC 1: Đóng gói app iPhone (làm 1 lần, không cần máy Mac)
+## Cập nhật từ bản cũ
 
-App iPhone phải được biên dịch trên macOS. Máy macOS miễn phí của **GitHub Actions** sẽ làm việc này cho bạn.
+1. Mở thư mục `D:\ScreenShareCable` bằng VS Code.
+2. Vào **Source Control**, gõ nội dung commit (ví dụ `v2`), rồi bấm **Commit** và **Sync Changes**.
+3. GitHub sẽ tự build lại. Vào tab **Actions** của repo, chờ dấu ✓, rồi tải **USBScreen-ipa** về.
+4. Cài lại vào iPhone bằng Sideloadly như lần trước.
+5. Chạy `pc\Chay-Truyen-Qua-Cap.bat`. Lần đầu chương trình sẽ hỏi có **tải ffmpeg** không: gõ **Y**.
+   - Dung lượng khoảng 130 MB, tải 1 lần, lưu vào `pc\ffmpeg`.
+   - Nguồn tải: github.com/BtbN/FFmpeg-Builds.
 
-1. Tạo tài khoản miễn phí ở https://github.com nếu bạn chưa có.
-2. Cài **Git for Windows** (https://git-scm.com) nếu VS Code báo chưa có Git.
-3. Mở thư mục `D:\ScreenShareCable` bằng **VS Code**: File > Open Folder.
-4. **Chuyển file cấu hình build vào đúng chỗ.** Trong VS Code, chuột phải vào vùng trống của khung Explorer, chọn *New Folder* và gõ `.github/workflows` (nếu đã thấy sẵn thư mục này thì bỏ qua). Sau đó kéo file `build-ipa.yml` ở thư mục gốc vào thư mục `.github/workflows` vừa tạo. GitHub chỉ chạy build khi file nằm ở `.github/workflows/build-ipa.yml`.
-5. Bấm biểu tượng **Source Control** ở thanh bên trái, chọn **Publish to GitHub**, rồi chọn *private* hoặc *public* đều được. Đăng nhập GitHub khi VS Code hỏi.
-6. Vào trang repo trên GitHub, mở tab **Actions**. Chờ bước *Build iPhone app (IPA)* hiện dấu ✓ xanh, mất khoảng 5–10 phút.
-7. Bấm vào lần chạy đó, kéo xuống phần **Artifacts**, tải **USBScreen-ipa** về rồi giải nén để lấy file **`USBScreen.ipa`**.
+> Nếu build bị ✗ đỏ, bấm vào bước bị đỏ, copy log lỗi và gửi cho Claude để sửa.
 
-> Nếu bước build bị ✗ đỏ, bấm vào bước bị đỏ, copy phần log lỗi và gửi cho Claude để sửa.
+## Lần đầu cài (nếu chưa làm)
 
-## BƯỚC 2: Cài app vào iPhone
+1. **Đóng gói app iPhone (không cần Mac):**
+   - Mở thư mục bằng VS Code.
+   - Chuyển `build-ipa.yml` vào thư mục `.github/workflows`.
+   - Bấm **Publish to GitHub**. GitHub tự build, xong thì vào **Actions > Artifacts** tải **USBScreen-ipa**.
+2. **Cài app:** dùng Sideloadly với Apple ID của bạn (https://sideloadly.io; cần iTunes và iCloud bản tải từ web Apple).
+3. **Cho phép app chạy trên iPhone:**
+   - Vào **Cài đặt > Cài đặt chung > Quản lý VPN & thiết bị**, chọn Apple ID của bạn, bấm **Tin cậy**.
+   - Với iOS 16 trở lên: vào **Quyền riêng tư & Bảo mật > Chế độ nhà phát triển**, bật lên.
+   - Apple ID miễn phí chỉ cho app chạy 7 ngày; hết hạn thì cài lại bằng Sideloadly.
 
-**Cách A: Sideloadly (khuyên dùng)**
-1. Tải Sideloadly tại https://sideloadly.io. Sideloadly cần iTunes và iCloud **bản tải từ web Apple**, không phải bản trên Microsoft Store.
-2. Cắm iPhone vào máy, kéo `USBScreen.ipa` vào Sideloadly, nhập Apple ID của bạn rồi bấm **Start**.
+## Sử dụng
 
-**Cách B: 3uTools.** Nếu 3uTools của bạn có chức năng ký và cài IPA bằng Apple ID thì dùng chức năng đó với `USBScreen.ipa`.
-
-**Sau khi cài, làm trên iPhone:**
-- Vào **Cài đặt > Cài đặt chung > Quản lý VPN & thiết bị**, chọn Apple ID của bạn, bấm **Tin cậy**.
-- Với iOS 16 trở lên: vào **Cài đặt > Quyền riêng tư & Bảo mật > Chế độ nhà phát triển**, bật lên rồi khởi động lại máy.
-
-> Apple ID miễn phí chỉ cho app chạy **7 ngày**. Hết hạn thì cài lại bằng Sideloadly, khoảng 1 phút, không cần build lại.
-
-## BƯỚC 3: Sử dụng
-
-1. Cắm cáp iPhone vào PC, mở khoá iPhone, bấm **Tin cậy** (Trust) nếu iPhone hỏi.
-2. Mở app **Màn hình PC** trên iPhone.
-3. Trên PC, nhấp đúp `pc\Chay-Truyen-Qua-Cap.bat`. Khi thấy dòng xanh **ĐANG TRUYỀN** là hình đã sang iPhone.
-   - Thanh tiêu đề cửa sổ hiện số khung hình mỗi giây (fps) và tốc độ truyền.
-   - Bạn có thể mở app và chạy chương trình theo thứ tự nào cũng được, hai bên tự kết nối lại khi rút ra cắm vào.
+1. Cắm cáp và mở app **Màn hình PC** trên iPhone.
+2. Chạy `pc\Chay-Truyen-Qua-Cap.bat`. Khi thấy dòng xanh `ĐANG TRUYỀN video H.264 (h264_nvenc) 1920x1080 @60fps…` là đã chạy.
+3. Bấm **⚙︎ Cài đặt** trong app để chỉnh mọi thứ. Các thay đổi áp dụng ngay, PC tự khởi động lại luồng video trong khoảng 1 giây.
 
 **Thao tác trên iPhone**
 
 | Thao tác | Tác dụng |
 |---|---|
-| Chụm 2 ngón | Phóng to (ở chế độ xem) |
-| Chạm 1 lần | Ẩn/hiện thanh nút (ở chế độ xem) |
-| Chạm 3 ngón | Ẩn/hiện thanh nút (ở mọi chế độ) |
+| Chụm 2 ngón | Phóng to (chế độ xem) |
+| Chạm 1 lần | Ẩn/hiện thanh nút (chế độ xem) |
+| Chạm 3 ngón | Ẩn/hiện thanh nút (mọi chế độ) |
 | Nút **Điều khiển** | Bật/tắt điều khiển PC bằng cảm ứng |
-| ↳ chạm / chạm 2 lần nhanh | Nhấp chuột / nhấp đúp |
+| ↳ chạm / chạm 2 lần | Nhấp chuột / nhấp đúp |
 | ↳ giữ 0,5 giây | Nhấp chuột phải |
 | ↳ chạm rồi kéo | Kéo thả |
-| ↳ vuốt 2 ngón lên/xuống | Cuộn |
-| Nút **⌨︎** | Mở bàn phím iPhone để gõ vào PC (gõ được tiếng Việt). Có thêm phím Esc, Tab, Del và phím mũi tên. |
+| ↳ vuốt 2 ngón | Cuộn (đổi chiều và tốc độ trong Cài đặt) |
+| Nút **⌨︎** | Bàn phím iPhone gõ vào PC (có tiếng Việt), thêm phím Esc, Tab, Del, mũi tên |
 
-**Tuỳ chỉnh:** thêm các tuỳ chọn vào cuối dòng `powershell` trong file `.bat`.
+## Biến iPhone thành MÀN HÌNH PHỤ
 
-```
--Quality 60    chất lượng ảnh 10-95 (thấp = mượt hơn)
--Scale 0.75    thu nhỏ ảnh (màn 2K/4K nên dùng 0.5-0.6)
--Fps 30        số khung hình tối đa mỗi giây
--Screen 1      chọn màn hình thứ 2
--NoControl     chỉ xem, không cho iPhone điều khiển PC
-```
+Windows cần một "màn hình ảo" để mở rộng sang iPhone.
+
+1. Mở **PowerShell (Admin)** và chạy lệnh sau để cài driver màn hình ảo miễn phí *Virtual Display Driver*:
+   ```
+   winget install --id=VirtualDrivers.Virtual-Display-Driver -e
+   ```
+   Cách khác: tải bộ cài và app *Virtual Driver Control* tại github.com/VirtualDrivers/Virtual-Display-Driver.
+2. Mở **Cài đặt Windows > Hệ thống > Màn hình**, chọn màn hình ảo vừa xuất hiện, rồi:
+   - Ở *Multiple displays*, chọn **Extend these displays** (Mở rộng).
+   - Chọn độ phân giải gần với tỉ lệ màn iPhone. Mục *Cài đặt > Dùng iPhone làm màn hình phụ* trong app có gợi ý độ phân giải phù hợp.
+   - Kéo ô màn hình ảo sang trái hoặc phải màn hình chính cho đúng vị trí bạn để iPhone.
+3. Trong app iPhone, vào **⚙︎ Cài đặt > Màn hình truyền** và chọn màn hình phụ.
+4. Kéo cửa sổ sang màn hình phụ là nó hiện trên iPhone. Chế độ điều khiển cảm ứng vẫn dùng được trên màn hình phụ.
+
+## Cài đặt trong app
+
+| Mục | Ý nghĩa |
+|---|---|
+| Màn hình truyền | Chọn màn hình chính hoặc màn hình phụ của PC |
+| FPS | **Tự động** = tần số quét Windows (giới hạn bởi màn iPhone), hoặc chọn 30/60/90/120/144… |
+| Chất lượng | Bitrate tự động hoặc 5–60 Mbps (cao hơn thì nét hơn) |
+| Độ phân giải | 100 / 75 / 50 % (thấp hơn thì mượt hơn, đỡ tốn pin) |
+| Kiểu truyền | Video H.264 (khuyên dùng) hoặc ảnh JPEG (dự phòng) |
+| Tỉ lệ khung hình | Vừa khít / Lấp đầy (cắt viền) / Kéo giãn |
+| Chiều màn hình | Tự xoay / Luôn ngang / Luôn dọc |
+| Ẩn thanh nút | Toàn màn hình; chạm 3 ngón để hiện lại |
+| Hiện FPS, cho phép phóng to, giữ màn sáng | Bật/tắt |
+| Điều khiển | Bật sẵn khi mở app, cuộn tự nhiên, tốc độ cuộn |
 
 ## Xử lý sự cố
 
-| Thông báo trên PC | Cách xử lý |
+| Hiện tượng | Cách xử lý |
 |---|---|
-| *Không thấy dịch vụ Apple Mobile Device* | Cài iTunes, Apple Devices hoặc 3uTools. Mở `services.msc` và kiểm tra **Apple Mobile Device Service** có đang chạy không. |
-| *Chưa thấy iPhone* | Mở khoá iPhone và bấm Tin cậy. Thử cáp khác hoặc cổng USB khác. |
-| *Đã thấy iPhone. Hãy MỞ APP* | App phải **đang mở trên màn hình**, vì iOS dừng app chạy nền. |
-| Hình giật | Thêm `-Scale 0.6` hoặc `-Quality 45`. |
-| Màn hình đen lúc hiện bảng UAC hoặc màn hình khoá | Bình thường: Windows không cho chụp các màn hình bảo mật này. |
+| Vẫn ~10 fps, góc dưới app ghi **JPEG** | Chưa có ffmpeg, hoặc ffmpeg lỗi (xem dòng "Lưu ý" trong Cài đặt). Chạy lại `.bat` và chọn Y để tải ffmpeg. |
+| *Không chạy được ffmpeg/ddagrab* | Cần Windows 10/11. Cập nhật driver card đồ hoạ. Chụp màn hình cửa sổ PC gửi Claude. |
+| *Không thấy dịch vụ Apple Mobile Device* | Cài iTunes, Apple Devices hoặc 3uTools. |
+| *Đã thấy iPhone. Hãy MỞ APP* | App phải đang mở trên màn hình. |
+| Hình bị vỡ khối hoặc đứng hình | App tự xin khung mới. Nếu vẫn bị, giảm Chất lượng hoặc Độ phân giải. |
+| Muốn mượt hơn | Độ phân giải 75% hoặc 50%. FPS **Tự động**. |
 
-## Cách hoạt động (kỹ thuật)
+## Kỹ thuật
 
-- App iPhone mở cổng TCP **5555** chỉ trên `127.0.0.1`, nên không nhận kết nối nào từ mạng.
-- Chương trình PC nói chuyện với dịch vụ Apple Mobile Device ở `127.0.0.1:27015` (giao thức *usbmux*). Nó gửi lệnh `ListDevices` để tìm iPhone, rồi gửi `Connect` tới cổng 5555. Từ đó dữ liệu đi qua cáp USB.
-- Định dạng gói tin: `[4 byte độ dài][1 byte loại][dữ liệu]`.
-  - PC gửi ảnh JPEG.
-  - iPhone báo "đã hiển thị" sau mỗi ảnh, để PC không gửi dồn và giữ độ trễ thấp.
-  - iPhone gửi lệnh chuột/phím dạng `t=click&x=0.5&y=0.5`.
+- **Kết nối:** PC nói chuyện với Apple Mobile Device Service (`127.0.0.1:27015`, giao thức usbmux), mở đường hầm qua cáp tới cổng 5555 của app. App chỉ nghe trên `127.0.0.1`.
+- **Hình ảnh:** ffmpeg `ddagrab` (Desktop Duplication) chụp màn hình, mã hoá bằng `h264_nvenc` / `h264_qsv` / `h264_amf` / `libx264` ở chế độ độ trễ thấp, không B-frame, rồi chèn AUD để tách từng khung. iPhone giải mã bằng `AVSampleBufferDisplayLayer` (phần cứng) và hiện ngay khi nhận.
+- **Gói tin:** `[4 byte độ dài][1 byte loại][dữ liệu]`.
+  - PC gửi: `1` ảnh JPEG, `2` thông tin, `3` khung H.264.
+  - iPhone gửi: `10` báo đã hiện, `11` chuột/phím, `12` cài đặt, `13` xin khung gốc.
