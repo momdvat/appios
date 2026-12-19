@@ -20,14 +20,60 @@ final class H264Renderer {
     private var waitingKeyframe = true
     private var lastKeyRequest: CFTimeInterval = 0
 
+    // ---- Phát đều (bộ đệm chống giật) ----
+    /// true: giữ một chút khung hình rồi phát đều theo nhịp FPS (mượt khi xem video)
+    var smooth = true
+    /// Độ trễ bộ đệm (giây)
+    var bufferDelay: Double = 0.12
+    /// FPS của luồng (PC báo sang)
+    var fps: Int = 60
+    private var timebase: CMTimebase?
+    private var frameIndex: Int64 = 0
+    private var started = false
+
     init(layer: AVSampleBufferDisplayLayer) {
         self.layer = layer
+        var tb: CMTimebase?
+        if #available(iOS 15.0, *) {
+            CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: CMClockGetHostTimeClock(), timebaseOut: &tb)
+        } else {
+            CMTimebaseCreateWithMasterClock(allocator: kCFAllocatorDefault, masterClock: CMClockGetHostTimeClock(), timebaseOut: &tb)
+        }
+        timebase = tb
     }
 
     /// Gọi khi bắt đầu kết nối mới / quay lại từ nền: chờ khung gốc kế tiếp.
     func reset() {
         layer.flush()
         waitingKeyframe = true
+        started = false
+        frameIndex = 0
+    }
+
+    private func seconds(_ t: CMTime) -> Double { CMTimeGetSeconds(t) }
+
+    /// Tính thời điểm hiện cho khung kế tiếp và giữ đồng hồ phát luôn chậm hơn ~bufferDelay
+    private func nextTiming() -> CMSampleTimingInfo? {
+        guard smooth, let tb = timebase else { return nil }
+        let f = max(1, fps)
+        let pts = CMTime(value: frameIndex, timescale: CMTimeScale(f))
+        frameIndex += 1
+        if layer.controlTimebase !== tb { layer.controlTimebase = tb }
+        let ahead = seconds(pts) - seconds(CMTimebaseGetTime(tb))   // khung này còn bao lâu nữa mới tới lượt
+        if !started || ahead < 0.005 || ahead > bufferDelay * 4 {
+            // Bắt đầu, khung đến trễ (bộ đệm cạn) hoặc dồn quá nhiều: đặt lại đồng hồ
+            CMTimebaseSetTime(tb, time: CMTimeSubtract(pts, CMTime(seconds: bufferDelay, preferredTimescale: 90000)))
+            CMTimebaseSetRate(tb, rate: 1.0)
+            started = true
+        } else if ahead > bufferDelay * 1.6 {
+            CMTimebaseSetRate(tb, rate: 1.05)   // bộ đệm hơi dày: phát nhanh lên một chút
+        } else if ahead < bufferDelay * 0.5 {
+            CMTimebaseSetRate(tb, rate: 0.95)   // bộ đệm hơi mỏng: chậm lại một chút
+        } else {
+            CMTimebaseSetRate(tb, rate: 1.0)
+        }
+        return CMSampleTimingInfo(duration: CMTime(value: 1, timescale: CMTimeScale(f)),
+                                  presentationTimeStamp: pts, decodeTimeStamp: .invalid)
     }
 
     /// Tách các NAL unit trong một khối Annex B.
@@ -87,6 +133,7 @@ final class H264Renderer {
         if layer.status == .failed {
             layer.flush()
             waitingKeyframe = true
+            started = false
         }
         if waitingKeyframe {
             if !isIDR {
@@ -95,7 +142,9 @@ final class H264Renderer {
             }
             waitingKeyframe = false
         }
-        guard let sample = makeSample(vcl, fmt) else { return }
+        if !smooth, layer.controlTimebase != nil { layer.controlTimebase = nil }
+        let timing = nextTiming()
+        guard let sample = makeSample(vcl, fmt, timing) else { return }
         layer.enqueue(sample)
     }
 
@@ -130,7 +179,7 @@ final class H264Renderer {
         return f
     }
 
-    private func makeSample(_ data: Data, _ fmt: CMVideoFormatDescription) -> CMSampleBuffer? {
+    private func makeSample(_ data: Data, _ fmt: CMVideoFormatDescription, _ timing: CMSampleTimingInfo?) -> CMSampleBuffer? {
         let count = data.count
         var block: CMBlockBuffer?
         var st = CMBlockBufferCreateWithMemoryBlock(
@@ -146,6 +195,14 @@ final class H264Renderer {
 
         var sample: CMSampleBuffer?
         var sizes: [Int] = [count]
+        if var t = timing {
+            st = CMSampleBufferCreateReady(
+                allocator: kCFAllocatorDefault, dataBuffer: bb, formatDescription: fmt,
+                sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &t,
+                sampleSizeEntryCount: 1, sampleSizeArray: &sizes, sampleBufferOut: &sample)
+            guard st == noErr, let s = sample else { return nil }
+            return s   // phát theo đồng hồ (đều nhịp)
+        }
         st = CMSampleBufferCreateReady(
             allocator: kCFAllocatorDefault, dataBuffer: bb, formatDescription: fmt,
             sampleCount: 1, sampleTimingEntryCount: 0, sampleTimingArray: nil,

@@ -240,6 +240,7 @@ final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldD
                     self.sentSettings = true
                     self.server.sendSettings(self.settings.remoteQuery)
                 }
+                if self.info.fps > 0 { self.renderer.fps = self.info.fps }
                 let isVideo = self.info.mode == "h264"
                 self.videoView.isHidden = !isVideo
                 self.imageView.isHidden = isVideo
@@ -326,6 +327,10 @@ final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldD
         }
         scroll.setZoomScale(1, animated: false)
         view.setNeedsLayout()
+        renderer.smooth = settings.smoothMs > 0
+        renderer.bufferDelay = Double(max(settings.smoothMs, 30)) / 1000.0
+        renderer.reset()
+        if connected { server.requestKeyframe() }
         let fit = settings.fit
         imageView.contentMode = fit.contentMode
         videoView.displayLayer.videoGravity = fit.gravity

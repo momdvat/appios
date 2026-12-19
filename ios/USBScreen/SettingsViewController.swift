@@ -108,6 +108,12 @@ final class SettingsViewController: UITableViewController {
         let viewRows: [Row] = [
             Row(title: "Tỉ lệ khung hình", kind: .choice(current: { s.fit.title }, options: fitOpts, remote: false)),
             Row(title: "Chiều màn hình", kind: .choice(current: { s.orientation.title }, options: oriOpts, remote: false)),
+            Row(title: "Chống giật (bộ đệm)", kind: .choice(current: { s.smoothMs == 0 ? "Tắt – trễ thấp nhất" : "\(s.smoothMs) ms" }, options: [
+                ("Tắt – hiện ngay, trễ thấp nhất", { s.smoothMs = 0 }),
+                ("60 ms – nhẹ", { s.smoothMs = 60 }),
+                ("120 ms – khuyên dùng", { s.smoothMs = 120 }),
+                ("250 ms – xem phim mượt nhất", { s.smoothMs = 250 }),
+            ], remote: false)),
             Row(title: "Tràn viền (phủ cả vùng tai thỏ)", kind: .toggle(get: { s.fullBleed }, set: { s.fullBleed = $0 }, remote: false)),
             Row(title: "Ẩn thanh nút (toàn màn hình)", kind: .toggle(get: { s.hideButtons }, set: { s.hideButtons = $0 }, remote: false)),
             Row(title: "Hiện FPS và tốc độ", kind: .toggle(get: { s.showStats }, set: { s.showStats = $0 }, remote: false)),

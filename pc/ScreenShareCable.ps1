@@ -1132,6 +1132,10 @@ public static partial class UsbScreenShare
         string grab = "ddagrab=output_idx=" + output + ":framerate=" + fps + ":draw_mouse=1";
         if (encoderName == "h264_nvenc" && !scaled)
             v.Add(dev + "-filter_complex \"" + grab + "[v]\" -map \"[v]\"");
+        else if (encoderName == "h264_qsv")
+            // Intel: chụp + đổi màu/thu phóng + mã hoá đều trên card Intel, CPU gần như rảnh
+            v.Add("-init_hw_device d3d11va=dd:" + adapter + " -init_hw_device qsv=qs@dd -filter_hw_device dd " +
+                  "-filter_complex \"" + grab + ",hwmap=derive_device=qsv,format=qsv,scale_qsv=w=" + w + ":h=" + h + ":format=nv12[v]\" -map \"[v]\"");
         else
             v.Add(null);
         v.Add(dev + "-filter_complex \"" + grab + ",hwdownload,format=bgra,scale=" + w + ":" + h + ":flags=bilinear,format=nv12[v]\" -map \"[v]\"");
@@ -1517,8 +1521,12 @@ public static partial class UsbScreenShare
         int maxFps = phoneMaxFps > 0 ? phoneMaxFps : 60;
         curFps = fps > 0 ? fps : Math.Min(curHz, maxFps);
         curFps = Math.Max(10, Math.Min(240, curFps));
-        curW = Math.Max(2, ((int)(bounds.Width * sc)) & ~1);
-        curH = Math.Max(2, ((int)(bounds.Height * sc)) & ~1);
+        // Màn hình lớn hơn Full HD + card yếu (Intel/AMD/CPU): tự gửi ở cỡ ~Full HD cho mượt
+        double eff = sc;
+        double px = bounds.Width * (double)bounds.Height;
+        if (sc >= 0.999 && encoderName != "h264_nvenc" && px > 2.3e6) eff = Math.Sqrt(2.1e6 / px);
+        curW = Math.Max(2, ((int)(bounds.Width * eff)) & ~1);
+        curH = Math.Max(2, ((int)(bounds.Height * eff)) & ~1);
         curBitrate = br > 0 ? br : (int)Math.Max(4, Math.Min(60, Math.Round(curW * (double)curH * curFps * 0.09 / 1e6)));
         bool canH264 = FfmpegPath != null && encoderName != null && h264Problem == null;
         curMode = (codec != "jpeg" && canH264) ? "h264" : "jpeg";
@@ -1541,6 +1549,10 @@ public static partial class UsbScreenShare
         {
             if (variants[i] == null) continue;
             string args = "-hide_banner -loglevel error -fflags nobuffer " + variants[i] + common;
+            string baseSt = cableStatus;
+            int cut = baseSt.IndexOf(" · ");
+            if (cut > 0) baseSt = baseSt.Substring(0, cut);
+            cableStatus = baseSt + (i == 0 ? " · xử lý hoàn toàn trên GPU" : " · đổi màu bằng CPU (chậm hơn)");
             int r = RunFfmpeg(ns, args);
             if (r == 1) { goodVariant = i; return true; }
             if (restartFlag || !tunnelAlive) return true;
@@ -1867,11 +1879,20 @@ function Check-VirtualDriver {
             Write-Host "  Driver màn hình ảo đang bị TẮT/lỗi. Chạy 'Chay-Man-Hinh-Phu.bat' (tự xin quyền Admin) để bật." -ForegroundColor Yellow
             return
         }
-        $ans = Read-Host "  Driver màn hình ảo đang bị tắt/lỗi. Bật lại ngay? (Y/N)"
+        $ans = Read-Host "  Driver màn hình ảo đang bị tắt/lỗi. Khởi động lại driver ngay? (Y/N)"
         if ($ans -match '^[yYcC]') {
             foreach ($d in $bad) {
-                try { Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction Stop; Write-Host "  Đã bật: $($d.FriendlyName)" -ForegroundColor Green }
-                catch { Write-Host "  Không bật được: $($_.Exception.Message)" -ForegroundColor Red }
+                try {
+                    # Tắt rồi bật lại: xoá trạng thái lỗi (DRIVER_ERROR / Code 43) mà không cần khởi động lại máy
+                    try { Disable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction Stop } catch {}
+                    Start-Sleep -Seconds 2
+                    Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction Stop
+                    Start-Sleep -Seconds 2
+                    $now = Get-PnpDevice -InstanceId $d.InstanceId -ErrorAction SilentlyContinue
+                    if ($now -and $now.Status -eq 'OK') { Write-Host "  Đã khởi động lại: $($d.FriendlyName) (OK)" -ForegroundColor Green }
+                    else { Write-Host "  $($d.FriendlyName) vẫn lỗi → hãy KHỞI ĐỘNG LẠI MÁY rồi chạy lại file này." -ForegroundColor Red }
+                }
+                catch { Write-Host "  Không khởi động lại được: $($_.Exception.Message) → hãy khởi động lại máy." -ForegroundColor Red }
             }
             Start-Sleep -Seconds 3
             [UsbScreenShare]::RetryVirtualDisplay()

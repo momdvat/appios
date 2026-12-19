@@ -145,6 +145,8 @@ final class Settings {
     var allowZoom: Bool { get { bool("allowZoom", true) } set { d.set(newValue, forKey: "allowZoom") } }
     /// Hình phủ kín cả vùng tai thỏ / thanh Home (không chừa viền an toàn)
     var fullBleed: Bool { get { bool("fullBleed", true) } set { d.set(newValue, forKey: "fullBleed") } }
+    /// Phát đều nhịp (bộ đệm chống giật). 0 = tắt (hiện ngay, trễ thấp nhất), còn lại = mili-giây
+    var smoothMs: Int { get { int("smoothMs", 120) } set { d.set(newValue, forKey: "smoothMs") } }
 
     var maxPhoneFps: Int { max(30, UIScreen.main.maximumFramesPerSecond) }
 
