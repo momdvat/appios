@@ -52,8 +52,9 @@ struct PCScreen {
     let height: Int
     let hz: Int
     let primary: Bool
+    var isVirtual: Bool = false
     var title: String {
-        "Màn hình \(index + 1) – \(width)×\(height) @\(hz)Hz" + (primary ? " (chính)" : " (phụ)")
+        "Màn hình \(index + 1) – \(width)×\(height) @\(hz)Hz" + (primary ? " (chính)" : (isVirtual ? " (phụ ảo)" : " (phụ)"))
     }
 }
 
@@ -64,6 +65,9 @@ struct PCInfo {
     var mode = "", encoder = "", note = ""
     var fps = 0, hz = 0, bitrate = 0, current = 0
     var ffmpeg = false
+    /// 0 = PC không có driver màn hình ảo, 1 = có nhưng đang tắt, 2 = đang bật
+    var vdd = 0
+    var vdNote = ""
     var screens: [PCScreen] = []
 
     static func parse(_ s: String) -> PCInfo {
@@ -88,12 +92,16 @@ struct PCInfo {
         i.bitrate = Int(d["br"] ?? "") ?? 0
         i.current = Int(d["cur"] ?? "") ?? 0
         i.ffmpeg = d["ffmpeg"] == "1"
+        i.vdd = Int(d["vdd"] ?? "") ?? 0
+        i.vdNote = d["vdnote"] ?? ""
         for item in (d["screens"] ?? "").split(separator: "|") {
             let f = item.split(separator: "~").map(String.init)
             guard f.count >= 4, let idx = Int(f[0]) else { continue }
             let wh = f[1].split(separator: "x").map { Int($0) ?? 0 }
-            i.screens.append(PCScreen(index: idx, width: wh.first ?? 0, height: wh.count > 1 ? wh[1] : 0,
-                                      hz: Int(f[2]) ?? 60, primary: f[3] == "1"))
+            var sc = PCScreen(index: idx, width: wh.first ?? 0, height: wh.count > 1 ? wh[1] : 0,
+                              hz: Int(f[2]) ?? 60, primary: f[3] == "1")
+            sc.isVirtual = f.count > 4 && f[4] == "1"
+            i.screens.append(sc)
         }
         return i
     }
@@ -118,6 +126,8 @@ final class Settings {
     var scale: Double { get { dbl("scale", 1.0) } set { d.set(newValue, forKey: "scale") } }
     /// "auto" (H.264) hoặc "jpeg"
     var codec: String { get { d.string(forKey: "codec") ?? "auto" } set { d.set(newValue, forKey: "codec") } }
+    /// Nhờ PC tạo màn hình phụ ảo (driver Parsec VDD) và truyền màn hình đó
+    var virtualDisplay: Bool { get { bool("virtualDisplay", false) } set { d.set(newValue, forKey: "virtualDisplay") } }
 
     // --- Trên iPhone ---
     var fit: FitMode { get { FitMode(rawValue: int("fit", 0)) ?? .fit } set { d.set(newValue.rawValue, forKey: "fit") } }
@@ -133,13 +143,16 @@ final class Settings {
     /// 1 = chậm, 2 = vừa, 3 = nhanh
     var scrollSpeed: Int { get { int("scrollSpeed", 2) } set { d.set(newValue, forKey: "scrollSpeed") } }
     var allowZoom: Bool { get { bool("allowZoom", true) } set { d.set(newValue, forKey: "allowZoom") } }
+    /// Hình phủ kín cả vùng tai thỏ / thanh Home (không chừa viền an toàn)
+    var fullBleed: Bool { get { bool("fullBleed", true) } set { d.set(newValue, forKey: "fullBleed") } }
 
     var maxPhoneFps: Int { max(30, UIScreen.main.maximumFramesPerSecond) }
 
     /// Chuỗi cài đặt gửi sang PC
     var remoteQuery: String {
-        String(format: "screen=%ld&fps=%ld&br=%ld&scale=%.2f&codec=%@&maxfps=%ld",
-               screen, fps, bitrate, scale, codec, maxPhoneFps)
+        String(format: "screen=%ld&fps=%ld&br=%ld&scale=%.2f&codec=%@&maxfps=%ld&vd=%ld&pw=%ld&ph=%ld",
+               screen, fps, bitrate, scale, codec, maxPhoneFps, virtualDisplay ? 1 : 0,
+               Int(nativeLandscape.width), Int(nativeLandscape.height))
     }
 
     /// Độ phân giải màn hình iPhone theo pixel, nằm ngang (gợi ý cho màn hình phụ)

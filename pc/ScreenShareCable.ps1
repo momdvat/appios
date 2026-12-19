@@ -4,6 +4,7 @@
 #  Chạy bằng: Chay-Truyen-Qua-Cap.bat
 #  Tuỳ chọn (mặc định đều TỰ ĐỘNG, có thể đổi ngay trong app iPhone > Cài đặt):
 #    -Fps 60 -Bitrate 12 -Scale 0.75 -Screen 1 -Codec jpeg -Quality 60 -NoControl
+#    -VirtualDisplay   (tạo sẵn màn hình phụ ảo bằng driver Parsec khi khởi động)
 # ============================================================
 param(
     [int]$Fps = 0,
@@ -13,7 +14,8 @@ param(
     [string]$Codec = "auto",
     [int]$Quality = 60,
     [int]$PhonePort = 5555,
-    [switch]$NoControl
+    [switch]$NoControl,
+    [switch]$VirtualDisplay
 )
 
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -45,6 +47,7 @@ public static partial class UsbScreenShare
     [StructLayout(LayoutKind.Sequential)] struct ICONINFO { public bool fIcon; public int xHotspot; public int yHotspot; public IntPtr hbmMask; public IntPtr hbmColor; }
 
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags, int dx, int dy, int data, UIntPtr extra);
     [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSORINFO pci);
@@ -69,7 +72,13 @@ public static partial class UsbScreenShare
     static int clients;
     public static string Html = "";
 
-    public static void DpiAware() { try { SetProcessDPIAware(); } catch { } }
+    /// Đọc toạ độ/kích thước màn hình theo PIXEL THẬT của từng màn hình (kể cả màn để tỉ lệ 125%, 150%…)
+    public static void DpiAware()
+    {
+        try { if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return; } catch { }   // PER_MONITOR_AWARE_V2
+        try { if (SetProcessDpiAwarenessContext(new IntPtr(-3))) return; } catch { }   // PER_MONITOR_AWARE
+        try { SetProcessDPIAware(); } catch { }
+    }
 
     public static string[] ListScreens()
     {
@@ -463,15 +472,13 @@ public static partial class UsbScreenShare
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE dm);
 
     /// Tần số quét hiện tại của màn hình (Hz), mặc định 60 nếu không đọc được.
-    public static int RefreshRate(int screenIndex)
+    public static int RefreshRate(string device)
     {
         try
         {
-            Screen[] all = Screen.AllScreens;
-            if (screenIndex < 0 || screenIndex >= all.Length) return 60;
             DEVMODE dm = new DEVMODE();
             dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
-            if (EnumDisplaySettings(all[screenIndex].DeviceName, -1, ref dm) && dm.dmDisplayFrequency > 1)
+            if (EnumDisplaySettings(device, -1, ref dm) && dm.dmDisplayFrequency > 1)
                 return dm.dmDisplayFrequency;
         }
         catch { }
@@ -528,6 +535,432 @@ public static partial class UsbScreenShare
     }
 }
 
+// ===== Danh sách màn hình (không phụ thuộc bộ đệm của WinForms) + màn hình ảo Parsec VDD =====
+public static partial class UsbScreenShare
+{
+    public class ScreenInfo
+    {
+        public string Device;
+        public Rectangle Bounds;
+        public bool Primary;
+        public bool Virtual;
+        public string Adapter;
+    }
+
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+    delegate bool MonitorEnumProc(IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr data);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MONITORINFOEX
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public int dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DISPLAY_DEVICE
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc proc, IntPtr data);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr hMon, ref MONITORINFOEX mi);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevices(string device, int index, ref DISPLAY_DEVICE dd, int flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettingsEx(string device, ref DEVMODE dm, IntPtr hwnd, int flags, IntPtr param);
+
+    /// Danh sách màn hình hiện tại: màn hình chính trước, rồi theo vị trí từ trái sang phải.
+    public static List<ScreenInfo> GetScreens()
+    {
+        List<ScreenInfo> list = new List<ScreenInfo>();
+        try
+        {
+            Dictionary<string, string> adapters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < 64; i++)
+            {
+                DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
+                dd.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                if (!EnumDisplayDevices(null, i, ref dd, 0)) break;
+                if (!string.IsNullOrEmpty(dd.DeviceName)) adapters[dd.DeviceName] = dd.DeviceString ?? "";
+            }
+            MonitorEnumProc cb = delegate (IntPtr h, IntPtr hdc, ref RECT r, IntPtr d)
+            {
+                MONITORINFOEX mi = new MONITORINFOEX();
+                mi.cbSize = Marshal.SizeOf(typeof(MONITORINFOEX));
+                if (GetMonitorInfo(h, ref mi))
+                {
+                    ScreenInfo s = new ScreenInfo();
+                    s.Device = mi.szDevice;
+                    s.Bounds = new Rectangle(mi.rcMonitor.Left, mi.rcMonitor.Top, mi.rcMonitor.Right - mi.rcMonitor.Left, mi.rcMonitor.Bottom - mi.rcMonitor.Top);
+                    s.Primary = (mi.dwFlags & 1) != 0;
+                    string ad;
+                    s.Adapter = adapters.TryGetValue(mi.szDevice ?? "", out ad) ? ad : "";
+                    string low = s.Adapter.ToLowerInvariant();
+                    s.Virtual = low.Contains("parsec") || low.Contains("virtual") || low.Contains("idd");
+                    list.Add(s);
+                }
+                return true;
+            };
+            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, cb, IntPtr.Zero);
+            GC.KeepAlive(cb);
+        }
+        catch { }
+        if (list.Count == 0)
+        {
+            // Dự phòng (ví dụ khi chạy thử ngoài Windows)
+            foreach (Screen sc in Screen.AllScreens)
+            {
+                ScreenInfo s = new ScreenInfo();
+                s.Device = sc.DeviceName; s.Bounds = sc.Bounds; s.Primary = sc.Primary; s.Adapter = ""; s.Virtual = false;
+                list.Add(s);
+            }
+        }
+        list.Sort(delegate (ScreenInfo a, ScreenInfo b)
+        {
+            if (a.Primary != b.Primary) return a.Primary ? -1 : 1;
+            if (a.Bounds.Left != b.Bounds.Left) return a.Bounds.Left.CompareTo(b.Bounds.Left);
+            return a.Bounds.Top.CompareTo(b.Bounds.Top);
+        });
+        return list;
+    }
+
+    // ---------- Parsec Virtual Display Driver ----------
+    [StructLayout(LayoutKind.Sequential)]
+    struct SP_DEVICE_INTERFACE_DATA { public int cbSize; public Guid InterfaceClassGuid; public int Flags; public IntPtr Reserved; }
+
+    [DllImport("setupapi.dll", SetLastError = true)] static extern IntPtr SetupDiGetClassDevs(ref Guid g, IntPtr enumerator, IntPtr hwnd, int flags);
+    [DllImport("setupapi.dll", SetLastError = true)] static extern bool SetupDiEnumDeviceInterfaces(IntPtr info, IntPtr devData, ref Guid g, int index, ref SP_DEVICE_INTERFACE_DATA data);
+    [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr info, ref SP_DEVICE_INTERFACE_DATA data, IntPtr detail, int size, out int required, IntPtr devData);
+    [DllImport("setupapi.dll")] static extern bool SetupDiDestroyDeviceInfoList(IntPtr info);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr sec, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(IntPtr h, uint code, IntPtr inBuf, int inSize, IntPtr outBuf, int outSize, IntPtr returned, IntPtr overlapped);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetOverlappedResultEx(IntPtr h, IntPtr overlapped, out int transferred, int ms, bool alertable);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateEvent(IntPtr sec, bool manualReset, bool initialState, IntPtr name);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool CancelIoEx(IntPtr h, IntPtr overlapped);
+
+    const uint VDD_ADD = 0x0022e004, VDD_REMOVE = 0x0022a008, VDD_UPDATE = 0x0022a00c;
+    static IntPtr vddHandle = IntPtr.Zero;
+    static readonly object vddIoLock = new object();
+    static readonly object vddStateLock = new object();
+    static int vddIndex = -1;
+    static Thread vddKeepAlive;
+    static volatile bool vddAvailable;
+    static volatile bool vddWanted;
+    static int phoneW, phoneH;
+    public static volatile string VddStatus = "";
+    public static volatile string VddDiag = "";
+    /// true khi không tạo được màn hình phụ vì thiếu driver / bị tắt / thiếu quyền
+    public static volatile bool VddNeedsHelp;
+
+    /// Đang dùng màn hình ảo của driver khác (VirtualDrivers VDD, RustDesk…) – không cần tạo bằng Parsec
+    static volatile bool genericVirtual;
+
+    public static bool VddActive { get { return vddIndex >= 0 || genericVirtual; } }
+
+    /// Windows đang có màn hình ảo nào bật trên desktop không
+    public static bool HasVirtualScreen() { return FindVirtualScreen(GetScreens()) >= 0; }
+
+    /// Driver Parsec VDD đã sẵn sàng (mở được thiết bị)?
+    public static bool ParsecReady()
+    {
+        if (vddHandle != IntPtr.Zero) return true;
+        IntPtr h = VddOpen();
+        if (h == IntPtr.Zero) return false;
+        vddHandle = h;
+        vddAvailable = true;
+        return true;
+    }
+
+    /// Có card màn hình ảo nhưng màn hình của nó chưa được gắn vào desktop?
+    static bool HasDetachedVirtualAdapter()
+    {
+        try
+        {
+            for (int i = 0; i < 64; i++)
+            {
+                DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
+                dd.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                if (!EnumDisplayDevices(null, i, ref dd, 0)) break;
+                string low = (dd.DeviceString ?? "").ToLowerInvariant();
+                bool virt = low.Contains("parsec") || low.Contains("virtual") || low.Contains("idd");
+                if (virt && (dd.StateFlags & 1) == 0) return true;   // chưa ATTACHED_TO_DESKTOP
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    static void ForceExtend()
+    {
+        try { Process.Start(new ProcessStartInfo("DisplaySwitch.exe", "/extend") { UseShellExecute = false, CreateNoWindow = true }); } catch { }
+    }
+
+    /// Dùng màn hình ảo sẵn có của driver khác. true nếu có.
+    static bool UseGenericVirtual()
+    {
+        int found = FindVirtualScreen(GetScreens());
+        if (found < 0 && HasDetachedVirtualAdapter())
+        {
+            ForceExtend();
+            for (int t = 0; t < 24 && found < 0; t++) { Thread.Sleep(250); found = FindVirtualScreen(GetScreens()); }
+        }
+        if (found < 0) return false;
+        List<ScreenInfo> list = GetScreens();
+        found = FindVirtualScreen(list);
+        if (found < 0) return false;
+        genericVirtual = true;
+        string mode = PickVirtualMode(list[found].Device);
+        VddStatus = "Dùng màn hình ảo " + (list[found].Adapter ?? "") + (mode.Length > 0 ? " " + mode : "") + ". Kéo cửa sổ sang phải màn hình chính để đưa lên iPhone.";
+        return true;
+    }
+
+    static IntPtr VddOpen()
+    {
+        Guid g = new Guid("00b41627-04c4-429e-a26e-0265cf50c8fa");
+        IntPtr info;
+        int found = 0, lastErr = 0;
+        try { info = SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x02 | 0x10); } // DIGCF_PRESENT | DIGCF_DEVICEINTERFACE
+        catch (Exception ex) { VddDiag = "SetupAPI lỗi: " + ex.Message; return IntPtr.Zero; }
+        if (info == IntPtr.Zero || info == new IntPtr(-1)) { VddDiag = "SetupDiGetClassDevs lỗi " + Marshal.GetLastWin32Error(); return IntPtr.Zero; }
+        try
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                SP_DEVICE_INTERFACE_DATA d = new SP_DEVICE_INTERFACE_DATA();
+                d.cbSize = Marshal.SizeOf(typeof(SP_DEVICE_INTERFACE_DATA));
+                if (!SetupDiEnumDeviceInterfaces(info, IntPtr.Zero, ref g, i, ref d)) break;
+                found++;
+                int req;
+                SetupDiGetDeviceInterfaceDetail(info, ref d, IntPtr.Zero, 0, out req, IntPtr.Zero);
+                if (req <= 0) continue;
+                IntPtr det = Marshal.AllocHGlobal(req);
+                try
+                {
+                    Marshal.WriteInt32(det, IntPtr.Size == 8 ? 8 : 6);
+                    if (!SetupDiGetDeviceInterfaceDetail(info, ref d, det, req, out req, IntPtr.Zero)) continue;
+                    string path = Marshal.PtrToStringUni(new IntPtr(det.ToInt64() + 4));
+                    // GENERIC_READ|WRITE, share all, OPEN_EXISTING, NORMAL|NO_BUFFERING|OVERLAPPED|WRITE_THROUGH
+                    IntPtr h = CreateFile(path, 0xC0000000u, 7u, IntPtr.Zero, 3u, 0xE0000080u, IntPtr.Zero);
+                    if (h != IntPtr.Zero && h != new IntPtr(-1)) { VddDiag = "OK"; return h; }
+                    lastErr = Marshal.GetLastWin32Error();
+                }
+                finally { Marshal.FreeHGlobal(det); }
+            }
+        }
+        finally { SetupDiDestroyDeviceInfoList(info); }
+        if (found == 0) VddDiag = "NOTFOUND";
+        else if (lastErr == 5) VddDiag = "ACCESS";
+        else VddDiag = "OPENERR " + lastErr;
+        return IntPtr.Zero;
+    }
+
+    /// Thử lại tạo màn hình phụ (sau khi bật driver / chạy quyền Admin)
+    public static void RetryVirtualDisplay() { SetVirtualDisplay(true); }
+
+    static int VddIo(uint code, byte[] data)
+    {
+        lock (vddIoLock)
+        {
+            if (vddHandle == IntPtr.Zero) return -1;
+            IntPtr inBuf = Marshal.AllocHGlobal(32), outBuf = Marshal.AllocHGlobal(8), ov = Marshal.AllocHGlobal(64);
+            IntPtr ev = CreateEvent(IntPtr.Zero, true, false, IntPtr.Zero);
+            bool pending = false;
+            try
+            {
+                byte[] zero = new byte[64];
+                Marshal.Copy(zero, 0, inBuf, 32);
+                Marshal.Copy(zero, 0, outBuf, 8);
+                Marshal.Copy(zero, 0, ov, 64);
+                if (data != null) Marshal.Copy(data, 0, inBuf, Math.Min(32, data.Length));
+                Marshal.WriteIntPtr(ov, IntPtr.Size * 2 + 8, ev);   // OVERLAPPED.hEvent
+                DeviceIoControl(vddHandle, code, inBuf, 32, outBuf, 4, IntPtr.Zero, ov);
+                int n;
+                if (!GetOverlappedResultEx(vddHandle, ov, out n, 5000, false))
+                {
+                    CancelIoEx(vddHandle, ov);
+                    pending = true;   // không giải phóng bộ đệm khi thao tác có thể còn treo
+                    return -1;
+                }
+                return Marshal.ReadInt32(outBuf);
+            }
+            finally
+            {
+                if (!pending)
+                {
+                    if (ev != IntPtr.Zero) CloseHandle(ev);
+                    Marshal.FreeHGlobal(inBuf); Marshal.FreeHGlobal(outBuf); Marshal.FreeHGlobal(ov);
+                }
+            }
+        }
+    }
+
+    /// Kiểm tra máy có Parsec VDD không (gọi lúc khởi động).
+    public static bool VddProbe()
+    {
+        try
+        {
+            IntPtr h = VddOpen();
+            if (h == IntPtr.Zero)
+            {
+                vddAvailable = FindVirtualScreen(GetScreens()) >= 0 || HasDetachedVirtualAdapter();
+                return vddAvailable;
+            }
+            vddHandle = h;
+            vddAvailable = true;
+            return true;
+        }
+        catch { vddAvailable = false; return false; }
+    }
+
+    static int FindVirtualScreen(List<ScreenInfo> list)
+    {
+        for (int i = 0; i < list.Count; i++) if (list[i].Virtual && !list[i].Primary) return i;
+        return -1;
+    }
+
+    /// Tạo màn hình ảo. Chạy vài giây, gọi ở luồng phụ.
+    public static bool VddStart()
+    {
+        lock (vddStateLock)
+        {
+            VddNeedsHelp = false;
+            if (vddIndex >= 0 || genericVirtual) return true;
+            // Đã có sẵn màn hình ảo (vd. do app ParsecVDisplay tạo): dùng luôn, không tạo thêm
+            {
+                List<ScreenInfo> cur = GetScreens();
+                int ex = FindVirtualScreen(cur);
+                if (ex >= 0)
+                {
+                    genericVirtual = true;
+                    vddAvailable = true;
+                    string m = PickVirtualMode(cur[ex].Device);
+                    VddStatus = "Dùng màn hình ảo có sẵn (" + (cur[ex].Adapter ?? "") + (m.Length > 0 ? ", " + m : "") + "). Kéo cửa sổ sang màn hình đó để đưa lên iPhone.";
+                    return true;
+                }
+            }
+            if (vddHandle == IntPtr.Zero) vddHandle = VddOpen();
+            if (vddHandle == IntPtr.Zero)
+            {
+                // Không có Parsec: thử màn hình ảo của driver khác
+                if (UseGenericVirtual()) { vddAvailable = true; return true; }
+                vddAvailable = false;
+                if (VddDiag == "ACCESS")
+                    VddStatus = "Driver Parsec có nhưng bị từ chối truy cập: cần chạy bằng quyền Admin.";
+                else if (VddDiag == "NOTFOUND")
+                    VddStatus = "Chưa có màn hình ảo nào đang bật trong Windows (chưa có driver, hoặc driver chưa tạo màn hình).";
+                else
+                    VddStatus = "Không mở được driver Parsec (" + VddDiag + ").";
+                VddNeedsHelp = true;
+                return false;
+            }
+            vddAvailable = true;
+            if (vddKeepAlive == null || !vddKeepAlive.IsAlive)
+            {
+                vddKeepAlive = new Thread(delegate ()
+                {
+                    while (vddHandle != IntPtr.Zero && (vddWanted || vddIndex >= 0))
+                    {
+                        VddIo(VDD_UPDATE, null);
+                        Thread.Sleep(50);
+                    }
+                });
+                vddKeepAlive.IsBackground = true;
+                vddKeepAlive.Start();
+            }
+            VddStatus = "Đang tạo màn hình ảo…";
+            int idx = VddIo(VDD_ADD, null);
+            VddIo(VDD_UPDATE, null);
+            if (idx < 0)
+            {
+                VddStatus = "Driver Parsec không tạo được màn hình ảo.";
+                return false;
+            }
+            vddIndex = idx;
+
+            // Chờ Windows nhận màn hình mới
+            int found = -1;
+            for (int t = 0; t < 24 && found < 0; t++) { Thread.Sleep(250); found = FindVirtualScreen(GetScreens()); }
+            if (found < 0)
+            {
+                // Có thể Windows đang để "Chỉ màn hình PC" hoặc "Nhân bản": chuyển sang Mở rộng
+                ForceExtend();
+                for (int t = 0; t < 24 && found < 0; t++) { Thread.Sleep(250); found = FindVirtualScreen(GetScreens()); }
+            }
+            if (found < 0)
+            {
+                VddStatus = "Đã tạo màn hình ảo nhưng Windows chưa bật nó. Nhấn Win+P và chọn 'Mở rộng' (Extend).";
+                return true;
+            }
+            List<ScreenInfo> list = GetScreens();
+            string mode = PickVirtualMode(list[found].Device);
+            VddStatus = "Đã tạo màn hình phụ" + (mode.Length > 0 ? " " + mode : "") + ". Kéo cửa sổ sang phải màn hình chính để đưa lên iPhone.";
+            return true;
+        }
+    }
+
+    public static void VddStop()
+    {
+        lock (vddStateLock)
+        {
+            if (genericVirtual)
+            {
+                genericVirtual = false;
+                VddStatus = "Đã quay về màn hình chính (màn hình ảo của driver vẫn còn trong Windows).";
+            }
+            if (vddIndex >= 0)
+            {
+                int i = vddIndex;
+                VddIo(VDD_REMOVE, new byte[] { (byte)(i >> 8), (byte)i });   // chỉ số 16-bit big-endian
+                VddIo(VDD_UPDATE, null);
+                vddIndex = -1;
+                VddStatus = "Đã gỡ màn hình phụ.";
+            }
+        }
+    }
+
+    /// Chọn độ phân giải của màn hình ảo gần tỉ lệ màn iPhone nhất.
+    static string PickVirtualMode(string device)
+    {
+        try
+        {
+            if (phoneW <= 0 || phoneH <= 0) phoneSizeChanged = true;
+            double aspect = (phoneW > 0 && phoneH > 0) ? Math.Max(phoneW, phoneH) / (double)Math.Min(phoneW, phoneH) : 16.0 / 9.0;
+            int wantHz = phoneMaxFps > 0 ? phoneMaxFps : 60;
+            DEVMODE best = default(DEVMODE);
+            bool ok = false;
+            double bestScore = double.MaxValue;
+            for (int i = 0; i < 4000; i++)
+            {
+                DEVMODE m = new DEVMODE();
+                m.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+                if (!EnumDisplaySettings(device, i, ref m)) break;
+                if (m.dmPelsHeight < 600 || m.dmPelsWidth < m.dmPelsHeight || m.dmPelsWidth > 3840) continue;
+                double a = m.dmPelsWidth / (double)m.dmPelsHeight;
+                int nativeW = Math.Max(phoneW, phoneH), nativeH = Math.Min(phoneW, phoneH);
+                bool exact = nativeW > 0 && m.dmPelsWidth == nativeW && m.dmPelsHeight == nativeH;
+                double score = Math.Abs(a - aspect) * 1000
+                             + (exact ? -500 : 0)
+                             + Math.Abs(m.dmPelsHeight - 1080) * 0.05
+                             + Math.Abs(m.dmDisplayFrequency - wantHz) * 0.3;
+                if (score < bestScore) { bestScore = score; best = m; ok = true; }
+            }
+            if (!ok) return "";
+            best.dmFields = 0x80000 | 0x100000 | 0x400000;   // rộng, cao, tần số
+            ChangeDisplaySettingsEx(device, ref best, IntPtr.Zero, 0, IntPtr.Zero);
+            return best.dmPelsWidth + "x" + best.dmPelsHeight + "@" + best.dmDisplayFrequency + "Hz";
+        }
+        catch { return ""; }
+    }
+}
+
 // ===== Truyền qua cáp USB bằng kênh usbmux của Apple (không cần mạng) =====
 //  Gói tin: [4 byte độ dài BE][1 byte loại][dữ liệu]
 //   PC -> iPhone : 1 = ảnh JPEG, 2 = thông tin/trạng thái (query string), 3 = 1 khung video H.264 (Annex B)
@@ -564,6 +997,9 @@ public static partial class UsbScreenShare
 
     // Trạng thái đang chạy
     static int curScreen, curFps, curBitrate, curW, curH, curHz;
+    static string curDevice = "";
+    static string lastPhoneVd = null;
+    static bool phoneSizeChanged;
     static string curMode = "jpeg";
 
     // JPEG: chờ iPhone báo đã hiện
@@ -585,6 +1021,8 @@ public static partial class UsbScreenShare
         running = true;
         Thread t = new Thread(delegate ()
         {
+            VddProbe();
+            if (vddWanted) VddStart();
             if (FfmpegPath != null && setCodec != "jpeg")
             {
                 cableStatus = "Đang dò bộ mã hoá video (NVIDIA / Intel / AMD / CPU)…";
@@ -601,6 +1039,8 @@ public static partial class UsbScreenShare
     {
         cableRunning = false; running = false;
         lock (procLock) { KillProc(curProc); }
+        vddWanted = false;
+        try { VddStop(); } catch { }
     }
 
     static int PrimaryIndex()
@@ -608,6 +1048,21 @@ public static partial class UsbScreenShare
         Screen[] all = Screen.AllScreens;
         for (int i = 0; i < all.Length; i++) if (all[i].Primary) return i;
         return 0;
+    }
+
+    /// Bật màn hình phụ ảo ngay khi khởi động (tham số -VirtualDisplay)
+    public static void WantVirtualDisplay(bool on) { vddWanted = on; }
+
+    static void SetVirtualDisplay(bool on)
+    {
+        vddWanted = on;
+        Thread t = new Thread(delegate ()
+        {
+            if (on) VddStart(); else VddStop();
+            RequestRestart();
+        });
+        t.IsBackground = true;
+        t.Start();
     }
 
     // ---------- ffmpeg ----------
@@ -878,6 +1333,38 @@ public static partial class UsbScreenShare
                 if (Math.Abs(dv - setScale) > 0.001) { setScale = dv; changed = true; }
             }
             if (d.TryGetValue("codec", out sv) && sv.Length > 0 && sv != setCodec) { setCodec = sv; changed = true; }
+            if (d.TryGetValue("pw", out sv) && int.TryParse(sv, out iv) && iv != phoneW) { phoneW = iv; phoneSizeChanged = true; }
+            if (d.TryGetValue("ph", out sv) && int.TryParse(sv, out iv) && iv != phoneH) { phoneH = iv; phoneSizeChanged = true; }
+        }
+        string vs;
+        if (d.TryGetValue("vd", out vs))
+        {
+            // Lần đầu chỉ dùng để BẬT (không gỡ màn hình phụ đã tạo bằng -VirtualDisplay); về sau theo công tắc trên iPhone
+            bool want = vs == "1";
+            bool first = lastPhoneVd == null;
+            bool flipped = !first && vs != lastPhoneVd;
+            lastPhoneVd = vs;
+            bool on = vddWanted && (vddIndex >= 0 || genericVirtual);
+            if ((first && want && !on) || (flipped && want != on)) SetVirtualDisplay(want);
+        }
+        // Biết kích thước iPhone rồi: chỉnh màn hình phụ ảo về đúng tỉ lệ iPhone
+        if (phoneSizeChanged && VddActive)
+        {
+            phoneSizeChanged = false;
+            Thread t = new Thread(delegate ()
+            {
+                List<ScreenInfo> l = GetScreens();
+                int v = FindVirtualScreen(l);
+                if (v >= 0)
+                {
+                    string m = PickVirtualMode(l[v].Device);
+                    if (m.Length > 0) VddStatus = "Màn hình phụ đặt theo tỉ lệ iPhone: " + m;
+                    Thread.Sleep(1500);
+                }
+                RequestRestart();
+            });
+            t.IsBackground = true;
+            t.Start();
         }
         if (changed) RequestRestart();
         settingsEvent.Set();
@@ -893,12 +1380,13 @@ public static partial class UsbScreenShare
     static string ScreenList()
     {
         StringBuilder sb = new StringBuilder();
-        Screen[] all = Screen.AllScreens;
-        for (int i = 0; i < all.Length; i++)
+        List<ScreenInfo> all = GetScreens();
+        for (int i = 0; i < all.Count; i++)
         {
             if (i > 0) sb.Append('|');
             sb.Append(i).Append('~').Append(all[i].Bounds.Width).Append('x').Append(all[i].Bounds.Height)
-              .Append('~').Append(RefreshRate(i)).Append('~').Append(all[i].Primary ? 1 : 0);
+              .Append('~').Append(RefreshRate(all[i].Device)).Append('~').Append(all[i].Primary ? 1 : 0)
+              .Append('~').Append(all[i].Virtual ? 1 : 0);
         }
         return sb.ToString();
     }
@@ -914,6 +1402,8 @@ public static partial class UsbScreenShare
                    "&vw=" + curW + "&vh=" + curH +
                    "&cur=" + curScreen + "&screens=" + Uri.EscapeDataString(ScreenList()) +
                    "&ffmpeg=" + (FfmpegPath != null ? 1 : 0) +
+                   "&vdd=" + ((vddIndex >= 0 || genericVirtual) ? 2 : (vddAvailable ? 1 : 0)) +
+                   "&vdnote=" + Uri.EscapeDataString(VddStatus ?? "") +
                    "&note=" + Uri.EscapeDataString(note);
         WritePacket(ns, 2, Encoding.UTF8.GetBytes(s));
     }
@@ -983,8 +1473,8 @@ public static partial class UsbScreenShare
                 SendInfo(ns);
                 if (curMode == "h264")
                 {
-                    cableStatus = string.Format("ĐANG TRUYỀN video H.264 ({0}) {1}x{2} @{3}fps {4}Mbps – màn hình {5}",
-                        encoderName, curW, curH, curFps, curBitrate, curScreen + 1);
+                    cableStatus = string.Format("ĐANG TRUYỀN video H.264 ({0}) {1}x{2} @{3}fps {4}Mbps – màn hình {5}{6}",
+                        encoderName, curW, curH, curFps, curBitrate, curScreen + 1, ((vddIndex >= 0 || genericVirtual) && vddWanted) ? " (màn hình phụ ảo)" : "");
                     bool ok = RunH264(ns);
                     if (!ok && !restartFlag && tunnelAlive)
                     {
@@ -1013,11 +1503,17 @@ public static partial class UsbScreenShare
     {
         int scr, fps, br; double sc; string codec;
         lock (setLock) { scr = setScreen; fps = setFps; br = setBitrate; sc = setScale; codec = setCodec; }
-        Screen[] all = Screen.AllScreens;
-        if (scr < 0 || scr >= all.Length) scr = PrimaryIndex();
+        List<ScreenInfo> all = GetScreens();
+        if (vddWanted && (vddIndex >= 0 || genericVirtual))
+        {
+            int v = FindVirtualScreen(all);
+            if (v >= 0) scr = v;
+        }
+        if (scr < 0 || scr >= all.Count) scr = 0;
         curScreen = scr;
+        curDevice = all[scr].Device;
         bounds = all[scr].Bounds;
-        curHz = RefreshRate(scr);
+        curHz = RefreshRate(curDevice);
         int maxFps = phoneMaxFps > 0 ? phoneMaxFps : 60;
         curFps = fps > 0 ? fps : Math.Min(curHz, maxFps);
         curFps = Math.Max(10, Math.Min(240, curFps));
@@ -1034,8 +1530,7 @@ public static partial class UsbScreenShare
     static bool RunH264(Stream ns)
     {
         int adapter = 0, output = curScreen;
-        Screen[] all = Screen.AllScreens;
-        if (!FindDxgiOutput(all[curScreen].DeviceName, out adapter, out output)) { adapter = 0; output = curScreen; }
+        if (!FindDxgiOutput(curDevice, out adapter, out output)) { adapter = 0; output = curScreen; }
         bool scaled = curW != (bounds.Width & ~1) || curH != (bounds.Height & ~1);
         List<string> variants = CaptureVariants(adapter, output, curFps, curW, curH, scaled);
         string common = " -an " + EncArgs(encoderName, curFps, curBitrate) +
@@ -1165,7 +1660,9 @@ try {
 function Find-Ffmpeg {
     $cands = @(
         (Join-Path $PSScriptRoot 'ffmpeg\bin\ffmpeg.exe'),
-        (Join-Path $PSScriptRoot 'ffmpeg.exe')
+        (Join-Path $PSScriptRoot 'ffmpeg.exe'),
+        'C:\ffmpeg\bin\ffmpeg.exe',
+        (Join-Path $env:ProgramFiles 'ffmpeg\bin\ffmpeg.exe')
     )
     foreach ($c in $cands) { if (Test-Path $c) { return $c } }
     $cmd = Get-Command ffmpeg -ErrorAction SilentlyContinue
@@ -1208,6 +1705,7 @@ if (-not $ff -and $Codec -ne 'jpeg') {
 
 [UsbScreenShare]::DpiAware()
 if ($ff) { [UsbScreenShare]::FfmpegPath = $ff }
+if ($VirtualDisplay) { [UsbScreenShare]::WantVirtualDisplay($true) }
 [UsbScreenShare]::StartCable($PhonePort, $Quality, $Scale, $Fps, $Screen, (-not $NoControl), $Bitrate, $Codec)
 
 Write-Host ""
@@ -1217,6 +1715,7 @@ Write-Host "  ======================================================" -Foregroun
 Write-Host ("  ffmpeg: {0}" -f $(if ($ff) { $ff } else { "KHÔNG CÓ → chế độ JPEG (chậm)" }))
 Write-Host ("  FPS: {0}   Bitrate: {1}   Tỉ lệ: {2}   (đổi được trong app iPhone > Cài đặt)" -f $(if ($Fps -gt 0) { $Fps } else { "tự động = tần số quét Windows" }), $(if ($Bitrate -gt 0) { "$Bitrate Mbps" } else { "tự động" }), $Scale)
 Write-Host ("  Điều khiển chuột/phím từ iPhone: {0}" -f $(if ($NoControl) { "TẮT" } else { "BẬT" }))
+Write-Host ("  Quyền Admin: {0}" -f $(if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { "CÓ" } else { "không" }))
 $screens = [UsbScreenShare]::ListScreens()
 if ($screens.Length -gt 1) {
     Write-Host "  Các màn hình (chọn trong app iPhone > Cài đặt > Màn hình truyền):" -ForegroundColor DarkGray
@@ -1226,13 +1725,202 @@ Write-Host ""
 Write-Host "  Nhấn Ctrl+C hoặc đóng cửa sổ này để dừng." -ForegroundColor DarkGray
 Write-Host ""
 
+# ---------- Kiểm tra driver màn hình ảo Parsec ----------
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+function Get-VddDevices {
+    @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object {
+        $n = "$($_.FriendlyName) $($_.HardwareID -join ' ')"
+        $n -like '*MttVDD*' -or $n -like '*IddSampleDriver*' -or $_.FriendlyName -like 'Virtual Display Driver*' })
+}
+
+function Install-VirtualDriver {
+    $wg = Get-Command winget -ErrorAction SilentlyContinue
+    if (-not $wg) {
+        Write-Host "  Máy không có winget. Tự cài: tải 'Virtual Driver Control' tại github.com/VirtualDrivers/Virtual-Display-Driver/releases," -ForegroundColor Yellow
+        Write-Host "  giải nén, chạy VDC và bấm Install. Xong chạy lại file này." -ForegroundColor Yellow
+        return
+    }
+    if (-not $isAdmin) {
+        Write-Host "  Cần quyền Admin để cài driver: hãy chạy 'Chay-Man-Hinh-Phu.bat' (tự xin quyền)." -ForegroundColor Yellow
+        return
+    }
+    Write-Host "  [1/3] Cài thư viện Microsoft Visual C++ (driver cần)…" -ForegroundColor Cyan
+    & winget install --id Microsoft.VCRedist.2015+.x64 -e --accept-source-agreements --accept-package-agreements --silent
+    Write-Host "  [2/3] Cài lại Virtual Display Driver (bắt buộc cài lại vì lần trước chưa xong)…" -ForegroundColor Cyan
+    & winget install --id=VirtualDrivers.Virtual-Display-Driver -e --force --accept-source-agreements --accept-package-agreements
+    Write-Host "  [3/3] Kiểm tra driver…" -ForegroundColor Cyan
+    $devs = @()
+    for ($i = 0; $i -lt 10 -and $devs.Count -eq 0; $i++) { Start-Sleep -Seconds 2; $devs = Get-VddDevices }
+    if ($devs.Count -eq 0) {
+        Write-Host "  Winget đã chạy nhưng Windows vẫn chưa có thiết bị 'MttVDD Display Adapter'." -ForegroundColor Red
+        Write-Host "  Cách chắc chắn: tải 'Virtual Driver Control' (VDC), giải nén, chạy VDC và bấm Install." -ForegroundColor Yellow
+        $ans = Read-Host "  Mở trang tải VDC trong trình duyệt? (Y/N)"
+        if ($ans -match '^[yYcC]') { Start-Process 'https://github.com/VirtualDrivers/Virtual-Display-Driver/releases' }
+        return
+    }
+    foreach ($d in $devs) {
+        Write-Host ("  • {0} | Trạng thái: {1}" -f $d.FriendlyName, $d.Status)
+        if ($d.Status -ne 'OK') {
+            try { Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction Stop } catch {}
+        }
+    }
+    if (-not (Test-Path 'C:\VirtualDisplayDriver\vdd_settings.xml')) {
+        Write-Host "  Lưu ý: chưa thấy C:\VirtualDisplayDriver\vdd_settings.xml (nếu không hiện màn hình, mở VDC để tạo cấu hình)." -ForegroundColor DarkYellow
+    }
+    try { Start-Process DisplaySwitch.exe -ArgumentList '/extend' -WindowStyle Hidden } catch {}
+    Write-Host "  Chờ Windows bật màn hình ảo…" -ForegroundColor Cyan
+    Start-Sleep -Seconds 5
+    [UsbScreenShare]::RetryVirtualDisplay()
+}
+
+function Wait-VirtualScreen([int]$seconds) {
+    for ($i = 0; $i -lt $seconds * 2; $i++) {
+        if ([UsbScreenShare]::HasVirtualScreen()) { return $true }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+
+# Virtual Display Driver đã cài: bật Mở rộng, nếu vẫn chưa có màn hình thì khởi động lại driver
+function Start-VddMonitor($vdd) {
+    Write-Host "  [1/3] Virtual Display Driver đã cài. Bật chế độ 'Mở rộng' (Extend)…" -ForegroundColor Cyan
+    try { Start-Process DisplaySwitch.exe -ArgumentList '/extend' -WindowStyle Hidden } catch {}
+    $ok = Wait-VirtualScreen 5
+    if (-not $ok -and $isAdmin) {
+        Write-Host "  [2/3] Chưa thấy màn hình ảo → khởi động lại driver…" -ForegroundColor Cyan
+        foreach ($d in $vdd) {
+            try {
+                Disable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction Stop
+                Start-Sleep -Seconds 2
+                Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction Stop
+            } catch { Write-Host "  Không khởi động lại được driver: $($_.Exception.Message)" -ForegroundColor Red }
+        }
+        $ok = Wait-VirtualScreen 10
+        if (-not $ok) {
+            try { Start-Process DisplaySwitch.exe -ArgumentList '/extend' -WindowStyle Hidden } catch {}
+            $ok = Wait-VirtualScreen 6
+        }
+    }
+    if ($ok) {
+        Write-Host "  [3/3] Đã có màn hình ảo. Chuyển sang truyền màn hình phụ…" -ForegroundColor Green
+        [UsbScreenShare]::RetryVirtualDisplay()
+        for ($i = 0; $i -lt 20 -and -not [UsbScreenShare]::VddActive; $i++) { Start-Sleep -Milliseconds 500 }
+        Write-Host ("  Màn hình phụ: {0}" -f [UsbScreenShare]::VddStatus) -ForegroundColor Magenta
+    } else {
+        Write-Host "  Driver chạy nhưng vẫn chưa tạo màn hình ảo. Thử trong app Virtual Driver Control (VDC):" -ForegroundColor Yellow
+        Write-Host "   - Mục Displays: 'Virtual displays' để 1, chờ hết chữ 'applying…'" -ForegroundColor Yellow
+        Write-Host "   - Mục GPU: chọn card Intel (card đang chạy màn hình laptop)" -ForegroundColor Yellow
+        Write-Host "   - Mục Console: chụp màn hình gửi Claude nếu có lỗi đỏ" -ForegroundColor Yellow
+        Write-Host "   Rồi nhấn Win+P, chọn 'Mở rộng' và chạy lại file này." -ForegroundColor Yellow
+    }
+}
+
+$winBuild = [Environment]::OSVersion.Version.Build
+
+# Windows 10: Virtual Display Driver bản mới cần Windows 11 → dùng Parsec VDD (chạy tốt trên Windows 10)
+function Install-ParsecVdd {
+    $url = 'https://github.com/nomi-san/parsec-vdd/releases/download/v0.45.1/ParsecVDisplay-v0.45-setup.exe'
+    $exe = Join-Path $env:TEMP 'ParsecVDisplay-v0.45-setup.exe'
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $ProgressPreference = 'SilentlyContinue'
+        Write-Host "  Đang tải ParsecVDisplay v0.45.1 (github.com/nomi-san/parsec-vdd, ~2,4 MB)…" -ForegroundColor Cyan
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $exe
+    } catch {
+        Write-Host "  Tải thất bại: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "  Tự tải tại: $url" -ForegroundColor Yellow
+        return
+    }
+    Write-Host "  Bộ cài sẽ mở ra: bấm Next / Install cho đến khi xong (driver Parsec có ký số của Parsec)." -ForegroundColor Yellow
+    Write-Host "  Lưu ý: file cài đặt KHÔNG có chữ ký số nên Windows có thể cảnh báo; chỉ tiếp tục nếu bạn đồng ý." -ForegroundColor Yellow
+    try { Start-Process -FilePath $exe } catch { Write-Host "  Không mở được bộ cài: $($_.Exception.Message)" -ForegroundColor Red; return }
+    Write-Host "  Đang chờ cài xong (tối đa 5 phút)…" -ForegroundColor Cyan
+    $ready = $false
+    for ($i = 0; $i -lt 150; $i++) {
+        Start-Sleep -Seconds 2
+        if ([UsbScreenShare]::ParsecReady() -or [UsbScreenShare]::HasVirtualScreen()) { $ready = $true; break }
+    }
+    if (-not $ready) { Write-Host "  Chưa thấy driver Parsec. Cài xong thì đóng cửa sổ này và chạy lại file .bat." -ForegroundColor Yellow; return }
+    Write-Host "  Driver Parsec đã sẵn sàng. Đang tạo màn hình phụ…" -ForegroundColor Cyan
+    Start-Sleep -Seconds 2
+    [UsbScreenShare]::RetryVirtualDisplay()
+    for ($i = 0; $i -lt 30 -and -not [UsbScreenShare]::VddActive; $i++) { Start-Sleep -Milliseconds 500 }
+    Write-Host ("  Màn hình phụ: {0}" -f [UsbScreenShare]::VddStatus) -ForegroundColor Magenta
+}
+
+function Check-VirtualDriver {
+    Write-Host ""
+    Write-Host "  --- Kiểm tra driver màn hình ảo ---" -ForegroundColor Magenta
+    $devs = @()
+    try {
+        $devs = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object {
+            $n = "$($_.FriendlyName) $($_.HardwareID -join ' ')"
+            $n -like '*Parsec*' -or $n -like '*Virtual Display*' -or $n -like '*IddSample*' -or $n -like '*MttVDD*' })
+    } catch {}
+    foreach ($d in $devs) {
+        Write-Host ("  • {0}  | Trạng thái: {1} | Lớp: {2} | Có mặt: {3}" -f $d.FriendlyName, $d.Status, $d.Class, $d.Present)
+    }
+    $bad = @($devs | Where-Object { $_.Class -eq 'Display' -and $_.Present -and $_.Status -ne 'OK' })
+    $good = @($devs | Where-Object { $_.Class -eq 'Display' -and $_.Present -and $_.Status -eq 'OK' })
+    if ($bad.Count -gt 0) {
+        if (-not $isAdmin) {
+            Write-Host "  Driver màn hình ảo đang bị TẮT/lỗi. Chạy 'Chay-Man-Hinh-Phu.bat' (tự xin quyền Admin) để bật." -ForegroundColor Yellow
+            return
+        }
+        $ans = Read-Host "  Driver màn hình ảo đang bị tắt/lỗi. Bật lại ngay? (Y/N)"
+        if ($ans -match '^[yYcC]') {
+            foreach ($d in $bad) {
+                try { Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction Stop; Write-Host "  Đã bật: $($d.FriendlyName)" -ForegroundColor Green }
+                catch { Write-Host "  Không bật được: $($_.Exception.Message)" -ForegroundColor Red }
+            }
+            Start-Sleep -Seconds 3
+            [UsbScreenShare]::RetryVirtualDisplay()
+        }
+        return
+    }
+    if ($winBuild -lt 22000) {
+        Write-Host ("  Máy chạy Windows 10 (build {0}). Virtual Display Driver bản mới cần Windows 11 nên không tạo được màn hình." -f $winBuild) -ForegroundColor Yellow
+        Write-Host "  Trên Windows 10 dùng driver Parsec VDD (ParsecVDisplay, mã nguồn mở) – chương trình này điều khiển trực tiếp được." -ForegroundColor Yellow
+        $ans = Read-Host "  Tải và mở bộ cài ParsecVDisplay ngay? (Y/N)"
+        if ($ans -match '^[yYcC]') { Install-ParsecVdd }
+        Write-Host ""
+        return
+    }
+    $vdd = @(Get-VddDevices | Where-Object { $_.Present -and $_.Status -eq 'OK' })
+    if ($vdd.Count -gt 0) {
+        Start-VddMonitor $vdd
+        return
+    }
+    if ($good.Count -gt 0) {
+        Write-Host "  Các driver trên thuộc app điều khiển từ xa (StarDesk, GameViewer…): chúng chỉ tạo màn hình" -ForegroundColor Yellow
+        Write-Host "  khi app đó đang kết nối, chương trình này không dùng được." -ForegroundColor Yellow
+    } else {
+        Write-Host "  Máy chưa có driver màn hình ảo dùng được (thư mục Parsec cũ chỉ còn file gỡ cài đặt)." -ForegroundColor Yellow
+    }
+    Write-Host "  Có thể cài miễn phí 'Virtual Display Driver' (mã nguồn mở, github.com/VirtualDrivers) qua winget của Microsoft." -ForegroundColor Yellow
+    $ans = Read-Host "  Cài ngay bây giờ? (Y/N)"
+    if ($ans -match '^[yYcC]') { Install-VirtualDriver }
+    Write-Host ""
+}
+
 $last = ""
+$lastVd = ""
+$checkedDriver = $false
 try {
     while ($true) {
         Start-Sleep -Seconds 1
         $st = [UsbScreenShare]::CableStatus
         $f = [UsbScreenShare]::TakeFrameCount()
         $b = [UsbScreenShare]::TakeByteCount()
+        $vd = [UsbScreenShare]::VddStatus
+        if ($vd -and $vd -ne $lastVd) {
+            Write-Host ("  [{0}] Màn hình phụ: {1}" -f (Get-Date -Format HH:mm:ss), $vd) -ForegroundColor Magenta
+            $lastVd = $vd
+            if (-not $checkedDriver -and [UsbScreenShare]::VddNeedsHelp) {
+                $checkedDriver = $true
+                Check-VirtualDriver
+            }
+        }
         if ($st -ne $last) {
             $color = if ($st -like 'ĐANG TRUYỀN*') { 'Green' } elseif ($st -like 'Lỗi*' -or $st -like 'Không*') { 'Red' } else { 'Yellow' }
             Write-Host ("  [{0}] {1}" -f (Get-Date -Format HH:mm:ss), $st) -ForegroundColor $color

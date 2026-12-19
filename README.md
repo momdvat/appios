@@ -60,19 +60,28 @@ Truyền màn hình Windows sang iPhone bằng **dây cáp**: không cần WiFi,
 
 ## Biến iPhone thành MÀN HÌNH PHỤ
 
-Windows cần một "màn hình ảo" để mở rộng sang iPhone.
+**Cách tự động (máy đã có driver Parsec Virtual Display):**
+- Cách 1: chạy `pc\Chay-Man-Hinh-Phu.bat` thay cho file `.bat` thường.
+- Cách 2: trong app iPhone, vào **⚙︎ Cài đặt > Tạo màn hình phụ cho iPhone** và bật công tắc.
 
-1. Mở **PowerShell (Admin)** và chạy lệnh sau để cài driver màn hình ảo miễn phí *Virtual Display Driver*:
-   ```
-   winget install --id=VirtualDrivers.Virtual-Display-Driver -e
-   ```
-   Cách khác: tải bộ cài và app *Virtual Driver Control* tại github.com/VirtualDrivers/Virtual-Display-Driver.
-2. Mở **Cài đặt Windows > Hệ thống > Màn hình**, chọn màn hình ảo vừa xuất hiện, rồi:
-   - Ở *Multiple displays*, chọn **Extend these displays** (Mở rộng).
-   - Chọn độ phân giải gần với tỉ lệ màn iPhone. Mục *Cài đặt > Dùng iPhone làm màn hình phụ* trong app có gợi ý độ phân giải phù hợp.
-   - Kéo ô màn hình ảo sang trái hoặc phải màn hình chính cho đúng vị trí bạn để iPhone.
-3. Trong app iPhone, vào **⚙︎ Cài đặt > Màn hình truyền** và chọn màn hình phụ.
-4. Kéo cửa sổ sang màn hình phụ là nó hiện trên iPhone. Chế độ điều khiển cảm ứng vẫn dùng được trên màn hình phụ.
+Khi bật, chương trình PC sẽ:
+1. Tạo một màn hình ảo (Windows báo có thêm một màn hình).
+2. Tự chọn độ phân giải gần tỉ lệ màn iPhone nhất.
+3. Truyền màn hình ảo đó sang iPhone.
+
+Kéo cửa sổ sang **bên phải** màn hình chính là cửa sổ hiện trên iPhone. Muốn đổi vị trí thì vào Cài đặt Windows > Màn hình và kéo ô màn hình.
+
+Tắt công tắc hoặc đóng chương trình trên PC thì màn hình ảo tự biến mất.
+
+**Nếu không thấy màn hình phụ:**
+- Cửa sổ PC hiện dòng tím `Màn hình phụ: …` cho biết lý do.
+- Báo *chưa có driver*: cài Parsec (parsec.app) hoặc `parsec-vdd` (github.com/nomi-san/parsec-vdd).
+- Báo *Windows chưa bật*: nhấn **Win+P** và chọn **Mở rộng** (Extend).
+
+**Cách thủ công (driver khác):**
+1. Mở PowerShell (Admin) và chạy `winget install --id=VirtualDrivers.Virtual-Display-Driver -e`.
+2. Trong Cài đặt Windows, chọn *Extend*.
+3. Trong app, vào ⚙︎ **Màn hình truyền** và chọn màn hình đó.
 
 ## Cài đặt trong app
 

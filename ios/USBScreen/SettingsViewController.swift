@@ -108,6 +108,7 @@ final class SettingsViewController: UITableViewController {
         let viewRows: [Row] = [
             Row(title: "Tỉ lệ khung hình", kind: .choice(current: { s.fit.title }, options: fitOpts, remote: false)),
             Row(title: "Chiều màn hình", kind: .choice(current: { s.orientation.title }, options: oriOpts, remote: false)),
+            Row(title: "Tràn viền (phủ cả vùng tai thỏ)", kind: .toggle(get: { s.fullBleed }, set: { s.fullBleed = $0 }, remote: false)),
             Row(title: "Ẩn thanh nút (toàn màn hình)", kind: .toggle(get: { s.hideButtons }, set: { s.hideButtons = $0 }, remote: false)),
             Row(title: "Hiện FPS và tốc độ", kind: .toggle(get: { s.showStats }, set: { s.showStats = $0 }, remote: false)),
             Row(title: "Cho phép chụm để phóng to", kind: .toggle(get: { s.allowZoom }, set: { s.allowZoom = $0 }, remote: false)),
@@ -124,17 +125,27 @@ final class SettingsViewController: UITableViewController {
 
         // ---- Màn hình phụ ----
         let nat = s.nativeLandscape
-        let extRows: [Row] = [
-            Row(title: "Độ phân giải iPhone", kind: .info({ "\(Int(nat.width))×\(Int(nat.height))" })),
-            Row(title: "Gợi ý cho màn phụ", kind: .info({ "\(Int(nat.width / 2) & ~1)×\(Int(nat.height / 2) & ~1) hoặc \(Int(nat.width))×\(Int(nat.height))" })),
-            Row(title: "Hướng dẫn tạo màn hình phụ…", kind: .action({ [weak self] in self?.showExtendHelp() })),
+        var extRows: [Row] = [
+            Row(title: "Tạo màn hình phụ cho iPhone", kind: .toggle(get: { s.virtualDisplay }, set: { s.virtualDisplay = $0 }, remote: true)),
         ]
+        let vdState: String
+        switch info.vdd {
+        case 2: vdState = "Đang bật"
+        case 1: vdState = "Sẵn sàng (đang tắt)"
+        default: vdState = info.mode.isEmpty ? "Chưa kết nối PC" : "PC chưa có driver màn hình ảo"
+        }
+        extRows.append(Row(title: "Trạng thái", kind: .info({ vdState })))
+        if !info.vdNote.isEmpty {
+            extRows.append(Row(title: "Thông báo", kind: .info({ info.vdNote })))
+        }
+        extRows.append(Row(title: "Độ phân giải iPhone", kind: .info({ "\(Int(nat.width))×\(Int(nat.height))" })))
+        extRows.append(Row(title: "Hướng dẫn màn hình phụ…", kind: .action({ [weak self] in self?.showExtendHelp() })))
 
         sections = [
             Section(title: "Máy tính (PC)", footer: "Tự động = FPS bằng tần số quét của màn hình Windows, tối đa \(s.maxPhoneFps) fps (giới hạn của màn iPhone này).", rows: pcRows),
             Section(title: "Hiển thị", footer: "Khi ẩn thanh nút: chạm 3 ngón để hiện lại.", rows: viewRows),
             Section(title: "Điều khiển", footer: nil, rows: ctlRows),
-            Section(title: "Dùng iPhone làm màn hình phụ", footer: "Tạo màn hình ảo trên Windows, sau đó chọn nó ở mục “Màn hình truyền” phía trên.", rows: extRows),
+            Section(title: "Dùng iPhone làm màn hình phụ", footer: "Bật công tắc: PC tự tạo một màn hình ảo (driver Parsec Virtual Display), tự chọn độ phân giải gần tỉ lệ iPhone và truyền màn hình đó. Tắt công tắc hoặc tắt chương trình trên PC thì màn hình ảo tự mất.", rows: extRows),
         ]
         tableView.reloadData()
     }
@@ -142,14 +153,19 @@ final class SettingsViewController: UITableViewController {
     private func showExtendHelp() {
         let nat = s.nativeLandscape
         let msg = """
-        1. Trên PC cài “Virtual Display Driver” (mở PowerShell với quyền Admin và chạy):
+        Cách tự động (khuyên dùng):
+        Bật “Tạo màn hình phụ cho iPhone”. PC dùng driver Parsec Virtual Display để tạo màn hình ảo rồi truyền nó sang iPhone. Kéo cửa sổ sang phải màn hình chính là nó hiện trên iPhone.
+
+        Nếu báo “PC chưa có driver”:
+        • Cài Parsec (parsec.app), hoặc bộ cài “parsec-vdd” trên GitHub (nomi-san/parsec-vdd), rồi chạy lại chương trình trên PC.
+
+        Cách khác (dùng driver bất kỳ):
+        1. Cài Virtual Display Driver: mở PowerShell (Admin) và chạy
         winget install --id=VirtualDrivers.Virtual-Display-Driver -e
+        2. Trong Cài đặt Windows > Hệ thống > Màn hình, chọn “Mở rộng” (Extend) và đặt độ phân giải gần \(Int(nat.width / 2))×\(Int(nat.height / 2)).
+        3. Ở mục “Màn hình truyền” chọn màn hình đó.
 
-        2. Mở Cài đặt Windows > Hệ thống > Màn hình. Chọn màn hình ảo, đặt độ phân giải gần với \(Int(nat.width / 2))×\(Int(nat.height / 2)) (hoặc tỉ lệ ~\(String(format: "%.2f", nat.width / max(nat.height, 1))):1), chọn “Mở rộng các màn hình này” (Extend).
-
-        3. Quay lại đây, mục “Màn hình truyền” chọn màn hình phụ.
-
-        Kéo cửa sổ sang phải (hoặc trái) của màn hình chính để đưa sang iPhone.
+        Nếu tạo xong mà Windows chưa bật màn hình: nhấn Win+P trên PC và chọn “Mở rộng”.
         """
         let a = UIAlertController(title: "Màn hình phụ", message: msg, preferredStyle: .alert)
         a.addAction(UIAlertAction(title: "OK", style: .default))

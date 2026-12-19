@@ -43,6 +43,9 @@ final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldD
     private var lastWheelY: CGFloat = 0
     private var wheelAccum: CGFloat = 0
 
+    private var safeConstraints: [NSLayoutConstraint] = []
+    private var bleedConstraints: [NSLayoutConstraint] = []
+
     private var tapG: UITapGestureRecognizer!
     private var longG: UILongPressGestureRecognizer!
     private var dragG: UIPanGestureRecognizer!
@@ -125,11 +128,20 @@ final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldD
         view.addSubview(keyField)
 
         let g = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
+        safeConstraints = [
             scroll.leadingAnchor.constraint(equalTo: g.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: g.trailingAnchor),
             scroll.topAnchor.constraint(equalTo: g.topAnchor),
             scroll.bottomAnchor.constraint(equalTo: g.bottomAnchor),
+        ]
+        bleedConstraints = [
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: view.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ]
+        NSLayoutConstraint.activate(settings.fullBleed ? bleedConstraints : safeConstraints)
+        NSLayoutConstraint.activate([
             statusLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             statusLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             statusLabel.widthAnchor.constraint(lessThanOrEqualTo: g.widthAnchor, constant: -40),
@@ -305,6 +317,15 @@ final class ViewController: UIViewController, UIScrollViewDelegate, UITextFieldD
     }
 
     private func applyLocalSettings() {
+        if settings.fullBleed {
+            NSLayoutConstraint.deactivate(safeConstraints)
+            NSLayoutConstraint.activate(bleedConstraints)
+        } else {
+            NSLayoutConstraint.deactivate(bleedConstraints)
+            NSLayoutConstraint.activate(safeConstraints)
+        }
+        scroll.setZoomScale(1, animated: false)
+        view.setNeedsLayout()
         let fit = settings.fit
         imageView.contentMode = fit.contentMode
         videoView.displayLayer.videoGravity = fit.gravity
